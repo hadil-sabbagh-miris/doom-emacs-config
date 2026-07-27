@@ -36,9 +36,9 @@
 ;; See 'C-h v doom-font' for documentation and more examples of what they
 ;; accept. For example:
 ;;
-(setq doom-font (font-spec :family "Fira Code" :size 12 :weight 'semi-light)
-      doom-variable-pitch-font (font-spec :family "Fira Sans" :size 12)
-      doom-big-font (font-spec :family "Fira Code" :size 20))
+(setq doom-font (font-spec :family "Fira Code" :size 13 :weight 'semi-light)
+      doom-variable-pitch-font (font-spec :family "Fira Sans" :size 13)
+      doom-big-font (font-spec :family "Fira Code" :size 18))
 (after! doom-themes
   (setq doom-themes-enable-bold t
         doom-themes-enable-italic t))
@@ -313,7 +313,7 @@ Keybindings to open files that I work with all the time using the find-file comm
 | PATH TO FILE                  | DESCRIPTION                 | KEYBINDING |
 |-------------------------------+-----------------------------+------------|
 | ~/.config/doom/start.org      | /Edit start.org (start page)/ | SPC = =    |
-| ~/Documents/org/agenda.org           | /Edit agenda file/            | SPC = a    |
+| ~/org/todo.org                | /Edit agenda file/            | SPC = a    |
 | ~/.config/doom/config.org     | /Edit doom config.org/        | SPC = c    |
 | ~/.config/doom/init.el        | /Edit doom init.el/           | SPC = i    |
 | ~/.config/doom/packages.el    | /Edit doom packages.el/       | SPC = p    |
@@ -324,7 +324,7 @@ Keybindings to open files that I work with all the time using the find-file comm
 (map! :leader
       (:prefix ("=" . "open file")
        :desc "Edit start.org"        "=" #'(lambda () (interactive) (find-file "~/.config/doom/start.org"))
-       :desc "Edit agenda file"      "a" #'(lambda () (interactive) (find-file "~/Documents/org/agenda.org"))
+       :desc "Edit agenda file"      "a" #'(lambda () (interactive) (find-file "~/org/todo.org"))
        :desc "Edit doom config.org"  "c" #'(lambda () (interactive) (find-file "~/.config/doom/config.org"))
        :desc "Edit doom init.el"     "i" #'(lambda () (interactive) (find-file "~/.config/doom/init.el"))
        :desc "Edit doom packages.el" "p" #'(lambda () (interactive) (find-file "~/.config/doom/packages.el"))))
@@ -894,7 +894,7 @@ Uses project-relative path by default. With prefix arg, use absolute path."
   ;; so ghostel's own handler forwards them normally (decimation, not
   ;; re-encoding — robust to however ghostel scrolls). Under vterm there is no
   ;; such competitor, so we synthesize Meta+j/Meta+k there instead.
-  (defvar my/claude-code-ide-wheel-divisor 6
+  (defvar my/claude-code-ide-wheel-divisor 2
     "Wheel events per acted-on scroll step in Claude buffers. Higher = slower.")
   (defvar-local my/claude-code-ide--wheel-accum 0
     "Signed accumulator of wheel events since the last acted-on step.")
@@ -962,8 +962,15 @@ EVENT is the wheel event; DIR is -1 (up) or +1 (down)."
 * ORG
 ** Org directory
 Set =org-directory= before Org loads (must precede the package).
+
+This was ~~/Documents/org/~, which never existed on this machine — the real tree is
+~~/org/~ (it already holds =notes.org= and =roam/=).  Everything derived from
+~org-directory~ (=notes.org=, journal, roam, =elfeed.org=) was therefore pointing at a
+missing directory, which stayed invisible until =org-wild-notifier= began reading the
+agenda in the background.
+
 #+begin_src emacs-lisp
-(setq org-directory "~/Documents/org/")
+(setq org-directory "~/org/")
 #+end_src
 
 ** ORG MODE
@@ -1003,9 +1010,22 @@ I wrapped most of this block in (after! org).  Without this, my settings might b
 #+END_SRC
 
 *** Org-agenda
+~org-agenda-skip-unavailable-files~ is *not* optional here.  With it nil (the default),
+a listed-but-missing agenda file makes ~org-agenda-list~ prompt
+"[R]emove from list or [A]bort?".  That is survivable interactively, but
+=org-wild-notifier= builds its agenda in a ~-Q -batch~ child Emacs via ~async-start~,
+where the prompt cannot be answered: the child writes ~"Lisp expression: "~ to stdout
+instead of the expected sexp, hangs instead of exiting, and the parent's callback dies
+with ~-map: Wrong type argument: sequencep, expression~ once a minute — leaking a stuck
+child Emacs each time.  Skipping missing files keeps a stale path from wedging the
+notifier.
+
 #+begin_src emacs-lisp
 (after! org
-  (setq org-agenda-files '("~/Documents/org/agenda.org")))
+  (setq org-agenda-skip-unavailable-files t
+        ;; A directory, not a file: org picks up every .org inside it, so new
+        ;; files join the agenda automatically and none can go missing.
+        org-agenda-files '("~/org/")))
 
 (setq
    ;; org-fancy-priorities-list '("[A]" "[B]" "[C]")
@@ -1241,7 +1261,7 @@ We need ox-man for "Org eXporting" to manpage format and ox-gemini for exporting
 
 *** Org-journal
 #+begin_src emacs-lisp
-(setq org-journal-dir "~/Documents/org/journal/"
+(setq org-journal-dir "~/org/journal/"
       org-journal-date-prefix "* "
       org-journal-time-prefix "** "
       org-journal-date-format "%B %d, %Y (%A) "
@@ -1383,7 +1403,7 @@ We need ox-man for "Org eXporting" to manpage format and ox-gemini for exporting
 
 #+begin_src emacs-lisp
 (after! org
-  (setq org-roam-directory "~/Documents/org/roam/"
+  (setq org-roam-directory "~/org/roam/"
         org-roam-graph-viewer "/usr/bin/brave"))
 
 (map! :leader
@@ -1468,6 +1488,65 @@ Let's also play around with calfw.
 #+begin_src emacs-lisp
 (use-package! calfw)
 (use-package! calfw-org)
+#+end_src
+
+
+** ORG NOTIFICATIONS
+Desktop notifications for agenda items and pomodoro transitions.  Both route
+through ~alert~ — see ~** EDNC (Notifications)~ under APPS & TOOLS for the
+macOS transport (~notifier-emacs~).
+
+*** Agenda deadlines and scheduled items
+=org-wild-notifier= scans ~org-agenda-files~ on a timer and fires ~alert~ ahead of
+each timestamped entry.  Preferred over the built-in ~appt~, which needs manual
+~org-agenda-to-appt~ rescans after every edit and only handles timed entries (not
+deadlines).  ~M-x org-wild-notifier-check~ forces an immediate scan, which is the
+easiest way to test it.
+
+The agenda scan happens in a ~-Q -batch~ child Emacs, which inherits only the variables
+matching ~org-wild-notifier-default-environment-regex~ — a *closed allowlist* that does
+not include ~org-agenda-skip-unavailable-files~.  Setting that variable in this Emacs
+therefore does nothing for the child, which will still prompt-and-hang on a missing
+agenda file.  ~org-wild-notifier-additional-environment-regexes~ is the package's
+supported hook for widening the allowlist, so we inject it explicitly.
+
+#+begin_src emacs-lisp
+(use-package! org-wild-notifier
+  :after org
+  :config
+  (setq org-wild-notifier-alert-time '(10 1)   ; minutes before the entry
+        org-wild-notifier-notification-title "Org Agenda"
+        ;; Without this the child Emacs cannot skip missing agenda files.
+        org-wild-notifier-additional-environment-regexes
+        '("\\`org-agenda-skip-unavailable-files\\'"))
+  (org-wild-notifier-mode 1))
+#+end_src
+
+*** Pomodoro transitions
+Doom's ~org~ module has no ~+pomodoro~ flag, so =org-pomodoro= is declared directly in
+=packages.el=.  It already plays audio bells; these hooks add the visual banner so a
+finished pomodoro is noticeable with the volume down.  Start one with
+~M-x org-pomodoro~ on a clocked-in heading.
+
+#+begin_src emacs-lisp
+(use-package! org-pomodoro
+  :commands org-pomodoro
+  :config
+  (defun my/notify-pomodoro-finished ()
+    (alert "Pomodoro finished — take a break." :title "Pomodoro"))
+  (defun my/notify-pomodoro-short-break-finished ()
+    (alert "Short break over — back to work." :title "Pomodoro"))
+  (defun my/notify-pomodoro-long-break-finished ()
+    (alert "Long break over — back to work." :title "Pomodoro"))
+  (defun my/notify-pomodoro-killed ()
+    (alert "Pomodoro killed." :title "Pomodoro" :severity 'high))
+
+  (add-hook 'org-pomodoro-finished-hook #'my/notify-pomodoro-finished)
+  (add-hook 'org-pomodoro-short-break-finished-hook
+            #'my/notify-pomodoro-short-break-finished)
+  (add-hook 'org-pomodoro-long-break-finished-hook
+            #'my/notify-pomodoro-long-break-finished)
+  (add-hook 'org-pomodoro-killed-hook #'my/notify-pomodoro-killed))
 #+end_src
 
 
@@ -1684,107 +1763,107 @@ ERC is a built-in Emacs IRC client.
 #+end_src
 
 
-** MU4E
-mu4e is a Gmail/Workspace-backed mail client for =h.sabbagh@miris.com=.  It only *reads* a local Maildir; the ~mbsync~ (isync) command in ~mu4e-get-mail-command~ pulls IMAP into ~~/.mail/miris~, and ~msmtp~ sends.  Both authenticate with *OAuth2* (no App Password): =mutt_oauth2.py= (in ~~/.local/bin~) prints a fresh access token from a GPG-encrypted token store, called via ~PassCmd~ in ~~/.mbsyncrc~ and ~passwordeval~ in ~~/.msmtprc~.  The ~+gmail~ module flag makes archive/trash defer to Gmail's own semantics.  Open the mail dashboard with 'SPC o m'.
+# ** MU4E
+# mu4e is a Gmail/Workspace-backed mail client for =h.sabbagh@miris.com=.  It only *reads* a local Maildir; the ~mbsync~ (isync) command in ~mu4e-get-mail-command~ pulls IMAP into ~~/.mail/miris~, and ~msmtp~ sends.  Both authenticate with *OAuth2* (no App Password): =mutt_oauth2.py= (in ~~/.local/bin~) prints a fresh access token from a GPG-encrypted token store, called via ~PassCmd~ in ~~/.mbsyncrc~ and ~passwordeval~ in ~~/.msmtprc~.  The ~+gmail~ module flag makes archive/trash defer to Gmail's own semantics.  Open the mail dashboard with 'SPC o m'.
 
-| COMMAND | DESCRIPTION       | KEYBINDING |
-|---------+-------------------+------------|
-| =mu4e=    | /Open mail/         | SPC o m    |
-| mu4e-compose-new | /Compose mail/ | SPC o M    |
+# | COMMAND | DESCRIPTION       | KEYBINDING |
+# |---------+-------------------+------------|
+# | =mu4e=    | /Open mail/         | SPC o m    |
+# | mu4e-compose-new | /Compose mail/ | SPC o M    |
 
-#+begin_src emacs-lisp
-;; Homebrew's `mu' installs mu4e into a *nested* site-lisp subdir
-;; (<prefix>/share/emacs/site-lisp/mu/mu4e).  Emacs.app only auto-adds the
-;; top-level site-lisp to `load-path', so mu4e is one level too deep to be
-;; found, and Doom's mu4e module (which doesn't bundle mu4e — it ships with the
-;; `mu' binary) fails to load: "Cannot open load file: mu4e".  Derive the dir
-;; from the `mu' binary so it survives prefix/version changes.
-(when-let* ((mu (executable-find "mu"))
-            (dir (expand-file-name "../share/emacs/site-lisp/mu/mu4e"
-                                   (file-name-directory mu)))
-            ((file-directory-p dir)))
-  (add-load-path! dir))
+# #+begin_src emacs-lisp
+# ;; Homebrew's `mu' installs mu4e into a *nested* site-lisp subdir
+# ;; (<prefix>/share/emacs/site-lisp/mu/mu4e).  Emacs.app only auto-adds the
+# ;; top-level site-lisp to `load-path', so mu4e is one level too deep to be
+# ;; found, and Doom's mu4e module (which doesn't bundle mu4e — it ships with the
+# ;; `mu' binary) fails to load: "Cannot open load file: mu4e".  Derive the dir
+# ;; from the `mu' binary so it survives prefix/version changes.
+# (when-let* ((mu (executable-find "mu"))
+#             (dir (expand-file-name "../share/emacs/site-lisp/mu/mu4e"
+#                                    (file-name-directory mu)))
+#             ((file-directory-p dir)))
+#   (add-load-path! dir))
 
-;; Put Homebrew's info dir on `Info-directory-list' so `C-h i' / `M-x info'
-;; can find the mu4e manual (mu4e.info.gz) — Emacs.app doesn't inherit the
-;; shell INFOPATH, so bundled-tool manuals are otherwise invisible.
-(after! info
-  (when (file-directory-p "/opt/homebrew/share/info")
-    (add-to-list 'Info-directory-list "/opt/homebrew/share/info")))
+# ;; Put Homebrew's info dir on `Info-directory-list' so `C-h i' / `M-x info'
+# ;; can find the mu4e manual (mu4e.info.gz) — Emacs.app doesn't inherit the
+# ;; shell INFOPATH, so bundled-tool manuals are otherwise invisible.
+# (after! info
+#   (when (file-directory-p "/opt/homebrew/share/info")
+#     (add-to-list 'Info-directory-list "/opt/homebrew/share/info")))
 
-(after! mu4e
-  (setq mu4e-maildir "~/.mail/miris"
-        mu4e-get-mail-command "mbsync miris"
-        mu4e-update-interval 300              ; auto-fetch every 5 minutes
-        mu4e-index-cleanup t
-        mu4e-index-lazy-check t
-        mu4e-change-filenames-when-moving t   ; required for mbsync
-        mu4e-context-policy 'pick-first
-        ;; Identity
-        user-mail-address "h.sabbagh@miris.com"
-        user-full-name "Hadil Sabbagh"
-        ;; Gmail's special folders (the +gmail flag handles the rest)
-        mu4e-sent-folder   "/[Gmail]/Sent Mail"
-        mu4e-drafts-folder "/[Gmail]/Drafts"
-        mu4e-trash-folder  "/[Gmail]/Trash"
-        mu4e-refile-folder "/[Gmail]/All Mail"
-        ;; Send via the installed msmtp binary (OAuth2, see ~/.msmtprc)
-        sendmail-program (executable-find "msmtp")
-        send-mail-function #'smtpmail-send-it
-        message-sendmail-f-is-evil t
-        message-sendmail-extra-arguments '("--read-envelope-from")
-        message-send-mail-function #'message-send-mail-with-sendmail))
+# (after! mu4e
+#   (setq mu4e-maildir "~/.mail/miris"
+#         mu4e-get-mail-command "mbsync miris"
+#         mu4e-update-interval 300              ; auto-fetch every 5 minutes
+#         mu4e-index-cleanup t
+#         mu4e-index-lazy-check t
+#         mu4e-change-filenames-when-moving t   ; required for mbsync
+#         mu4e-context-policy 'pick-first
+#         ;; Identity
+#         user-mail-address "h.sabbagh@miris.com"
+#         user-full-name "Hadil Sabbagh"
+#         ;; Gmail's special folders (the +gmail flag handles the rest)
+#         mu4e-sent-folder   "/[Gmail]/Sent Mail"
+#         mu4e-drafts-folder "/[Gmail]/Drafts"
+#         mu4e-trash-folder  "/[Gmail]/Trash"
+#         mu4e-refile-folder "/[Gmail]/All Mail"
+#         ;; Send via the installed msmtp binary (OAuth2, see ~/.msmtprc)
+#         sendmail-program (executable-find "msmtp")
+#         send-mail-function #'smtpmail-send-it
+#         message-sendmail-f-is-evil t
+#         message-sendmail-extra-arguments '("--read-envelope-from")
+#         message-send-mail-function #'message-send-mail-with-sendmail))
 
-;; We dropped the evil `+everywhere' flag (no evil-collection), so mu4e's
-;; navigation buffers would otherwise open in evil *normal* state, where
-;; s/c/d/x/r shadow mu4e's native single-key commands.  Force the reader
-;; modes into emacs state so the built-in bindings work unshadowed.  Compose
-;; is left in the default (normal) state so evil editing still applies there.
-(after! mu4e
-  (dolist (mode '(mu4e-main-mode mu4e-headers-mode mu4e-view-mode))
-    (evil-set-initial-state mode 'emacs)))
+# ;; We dropped the evil `+everywhere' flag (no evil-collection), so mu4e's
+# ;; navigation buffers would otherwise open in evil *normal* state, where
+# ;; s/c/d/x/r shadow mu4e's native single-key commands.  Force the reader
+# ;; modes into emacs state so the built-in bindings work unshadowed.  Compose
+# ;; is left in the default (normal) state so evil editing still applies there.
+# (after! mu4e
+#   (dolist (mode '(mu4e-main-mode mu4e-headers-mode mu4e-view-mode))
+#     (evil-set-initial-state mode 'emacs)))
 
-(map! :leader
-      :desc "Open mu4e (mail)" "o m" #'mu4e
-      :desc "Compose mail"     "o M" #'mu4e-compose-new)
-#+end_src
+# (map! :leader
+#       :desc "Open mu4e (mail)" "o m" #'mu4e
+#       :desc "Compose mail"     "o M" #'mu4e-compose-new)
+# #+end_src
 
-*** New-mail desktop notifications
-=mu4e-alert= is unmaintained and breaks against mu 1.14, so we notify with a
-small hook on top of =alert= (see the ~alert~ block, which routes to
-~terminal-notifier~ on macOS).  It fires on ~mu4e-index-updated-hook~ (after each
-background fetch) whenever the unread INBOX count *rises*.
+# *** New-mail desktop notifications
+# =mu4e-alert= is unmaintained and breaks against mu 1.14, so we notify with a
+# small hook on top of =alert= (see the ~alert~ block, which routes to
+# ~terminal-notifier~ on macOS).  It fires on ~mu4e-index-updated-hook~ (after each
+# background fetch) whenever the unread INBOX count *rises*.
 
-For notifications to arrive without the mu4e UI open, mu4e must be fetching in
-the background — ~(mu4e t)~ starts it hidden.  We defer that to
-~doom-after-init-hook~ so a mail process isn't spawned before Emacs is ready.
+# For notifications to arrive without the mu4e UI open, mu4e must be fetching in
+# the background — ~(mu4e t)~ starts it hidden.  We defer that to
+# ~doom-after-init-hook~ so a mail process isn't spawned before Emacs is ready.
 
-#+begin_src emacs-lisp
-(after! mu4e
-  (defvar my/mu4e-last-unread nil
-    "Unread INBOX count at the previous index; nil until first measured.")
+# #+begin_src emacs-lisp
+# (after! mu4e
+#   (defvar my/mu4e-last-unread nil
+#     "Unread INBOX count at the previous index; nil until first measured.")
 
-  (defun my/mu4e-unread-count ()
-    "Return the number of unread messages in the INBOX via the mu index."
-    (string-to-number
-     (shell-command-to-string
-      "mu find maildir:/Inbox flag:unread --fields i 2>/dev/null | wc -l")))
+#   (defun my/mu4e-unread-count ()
+#     "Return the number of unread messages in the INBOX via the mu index."
+#     (string-to-number
+#      (shell-command-to-string
+#       "mu find maildir:/Inbox flag:unread --fields i 2>/dev/null | wc -l")))
 
-  (defun my/mu4e-notify-new-mail ()
-    "Post a desktop notification when the unread INBOX count rises."
-    (let ((n (my/mu4e-unread-count)))
-      (when (and my/mu4e-last-unread (> n my/mu4e-last-unread))
-        (let ((new (- n my/mu4e-last-unread)))
-          (alert (format "%d new message%s" new (if (= new 1) "" "s"))
-                 :title "mu4e")))
-      (setq my/mu4e-last-unread n)))
+#   (defun my/mu4e-notify-new-mail ()
+#     "Post a desktop notification when the unread INBOX count rises."
+#     (let ((n (my/mu4e-unread-count)))
+#       (when (and my/mu4e-last-unread (> n my/mu4e-last-unread))
+#         (let ((new (- n my/mu4e-last-unread)))
+#           (alert (format "%d new message%s" new (if (= new 1) "" "s"))
+#                  :title "mu4e")))
+#       (setq my/mu4e-last-unread n)))
 
-  (add-hook 'mu4e-index-updated-hook #'my/mu4e-notify-new-mail))
+#   (add-hook 'mu4e-index-updated-hook #'my/mu4e-notify-new-mail))
 
-;; Start mu4e hidden after startup so mail is fetched (every
-;; `mu4e-update-interval' seconds) and notifications fire without the UI open.
-(add-hook 'doom-after-init-hook (lambda () (mu4e t)))
-#+end_src
+# ;; Start mu4e hidden after startup so mail is fetched (every
+# ;; `mu4e-update-interval' seconds) and notifications fire without the UI open.
+# (add-hook 'doom-after-init-hook (lambda () (mu4e t)))
+# #+end_src
 
 ** EWW
 EWW is the Emacs Web Wowser, the builtin browser in Emacs.  Below I set urls to open in a specific browser (eww) with browse-url-browser-function.  By default, Doom Emacs does not use 'SPC e' for anything, so I choose to use the format 'SPC e' plus 'key' for these (I also use 'SPC e' for 'eval' keybindings).  I chose to use 'SPC s w' for eww-search-words because Doom Emacs uses 'SPC s' for 'search' commands.
@@ -1843,11 +1922,63 @@ desktop notifications. On macOS it routes to Notification Center via
 ~terminal-notifier~; on Linux it uses libnotify. Call it with
 ~(alert "message" :title "Title")~.
 
+~alert~'s built-in ~notifier~ style only passes ~-title~, ~-appIcon~ and ~-message~, and
+macOS *ignores* ~-appIcon~ — so clicking a banner does nothing.  The ~notifier-emacs~
+style below adds ~-activate org.gnu.Emacs~ (the bundle ID of =/Applications/Emacs.app=)
+so clicking a banner focuses Emacs.  If ~terminal-notifier~ ever goes missing we fall
+back to the osascript style rather than to silence.
+
+*Do not* use ~-sender org.gnu.Emacs~ here, tempting as it looks.  ~-sender~ makes the
+banner *appear* to come from Emacs (its icon and name), but it impersonates the other
+bundle through a private API that =terminal-notifier= 2.0.0 (2017) has not been updated
+for.  On macOS 15 the notification is silently dropped: ~terminal-notifier~ still exits
+0, and nothing is delivered — verified with ~terminal-notifier -list ALL~, which shows
+~-sender~ notifications missing while otherwise-identical ones without it arrive.  The
+cost of ~-activate~ is only cosmetic: banners are attributed to "terminal-notifier"
+rather than Emacs.
+
+~terminal-notifier~ is *silent* unless passed ~-sound~, so the style always passes one:
+~"default"~ (whatever alert sound is set in System Settings → Sound) for ordinary
+notifications, ~"Basso"~ for ~:severity 'high~ / ~'urgent~ so failures are audibly
+distinct.  Names come from =/System/Library/Sounds= — Basso, Blow, Bottle, Frog,
+Funk, Glass, Hero, Morse, Ping, Pop, Purr, Sosumi, Submarine, Tink.
+
+Notification permission is granted once, interactively, on the first banner.  If
+nothing ever appears, check System Settings → Notifications before suspecting
+this elisp — the per-app entry to check is **terminal-notifier**, since that is the
+app these are attributed to.
+
 #+begin_src emacs-lisp
 (use-package! alert
   :config
+  (defvar my/alert-notifier-sound-alist
+    '((urgent . "Basso") (high . "Basso"))
+    "Sound name per `alert' severity, from =/System/Library/Sounds=.
+Severities absent from this alist use `my/alert-notifier-default-sound'.")
+
+  (defvar my/alert-notifier-default-sound "default"
+    "Sound for severities not in `my/alert-notifier-sound-alist'.
+\"default\" means whichever alert sound is selected in System Settings → Sound.")
+
+  (defun my/alert-notifier-emacs-notify (info)
+    "Post INFO via `terminal-notifier', impersonating Emacs.app.
+Falls back to the osascript-based style when terminal-notifier is absent."
+    (if-let* ((cmd (executable-find "terminal-notifier")))
+        (call-process cmd nil nil nil
+                      "-title"   (alert-encode-string (plist-get info :title))
+                      "-message" (alert-encode-string (plist-get info :message))
+                      "-activate" "org.gnu.Emacs"
+                      "-sound"   (or (cdr (assq (or (plist-get info :severity) 'normal)
+                                                my/alert-notifier-sound-alist))
+                                     my/alert-notifier-default-sound))
+      (alert-osx-notifier-notify info)))
+
+  (alert-define-style 'notifier-emacs
+                      :title "Notify via terminal-notifier as Emacs.app"
+                      :notifier #'my/alert-notifier-emacs-notify)
+
   (setq alert-default-style
-        (cond ((eq system-type 'darwin)     'notifier)   ; terminal-notifier
+        (cond ((eq system-type 'darwin)     'notifier-emacs)
               ((eq system-type 'gnu/linux)  'libnotify)
               (t 'message)))
 
@@ -1855,6 +1986,48 @@ desktop notifications. On macOS it routes to Notification Center via
     "Post a desktop notification via `alert'."
     (interactive "sMessage: ")
     (alert message :title (or title "Emacs"))))
+#+end_src
+
+
+** COMMAND-COMPLETION NOTIFICATIONS
+Long-running commands post a banner when they finish, so walking away from a
+build or a slow shell job doesn't mean polling the buffer.  Both hooks route
+through ~alert~ (see ~notifier-emacs~ above) and mark abnormal exits as
+~:severity 'high~.
+
+~compilation-finish-functions~ covers ~M-x compile~, ~recompile~, and anything else
+built on ~compilation-mode~ (most test runners).  For ~async-shell-command~ we wrap
+the output buffer's process sentinel instead of replacing it — the prior sentinel
+still runs first, so the default "process exited" bookkeeping is preserved.
+
+These fire regardless of whether Emacs has focus.  To only notify when you're
+elsewhere, wrap the ~alert~ calls in ~(unless (frame-focus-state) ...)~.
+
+#+begin_src emacs-lisp
+(defun my/notify-compilation-finished (buffer status)
+  "Post a desktop notification when compilation in BUFFER ends with STATUS."
+  (let ((status (string-trim status)))
+    (alert (format "%s: %s" (buffer-name buffer) status)
+           :title "Compilation"
+           :severity (if (string-prefix-p "finished" status) 'normal 'high))))
+
+(add-hook 'compilation-finish-functions #'my/notify-compilation-finished)
+
+(defun my/notify-async-shell-command (&rest _)
+  "Notify when the process spawned by `async-shell-command' exits."
+  (when-let* ((buffer (get-buffer shell-command-buffer-name-async))
+              (proc   (get-buffer-process buffer))
+              (prior  (process-sentinel proc)))
+    (set-process-sentinel
+     proc
+     (lambda (process event)
+       (funcall prior process event)
+       (let ((event (string-trim event)))
+         (alert (format "%s: %s" (process-name process) event)
+                :title "Async shell command"
+                :severity (if (string-prefix-p "finished" event) 'normal 'high)))))))
+
+(advice-add 'async-shell-command :after #'my/notify-async-shell-command)
 #+end_src
 
 
@@ -1966,82 +2139,82 @@ Doom's env snapshot (=doom sync --env= after exporting it in your shell) for
         gptel-backend (gptel-get-backend "Claude")))
 #+end_src
 
-** PGMACS
-[[https://github.com/emarsden/pgmacs][PGmacs]] is a magit-style browser/editor for PostgreSQL databases, built on
-[[https://github.com/emarsden/pg-el][pg.el]] — a pure-Elisp implementation of the PostgreSQL frontend/backend wire
-protocol (no libpq, no compiled module).  =pg= is a hard dependency of =pgmacs=
-and is pulled in automatically; it needs no configuration of its own, so there is
-no =use-package!= block for it.
+# ** PGMACS
+# [[https://github.com/emarsden/pgmacs][PGmacs]] is a magit-style browser/editor for PostgreSQL databases, built on
+# [[https://github.com/emarsden/pg-el][pg.el]] — a pure-Elisp implementation of the PostgreSQL frontend/backend wire
+# protocol (no libpq, no compiled module).  =pg= is a hard dependency of =pgmacs=
+# and is pulled in automatically; it needs no configuration of its own, so there is
+# no =use-package!= block for it.
 
-Launch with =SPC o d= (or =M-x pgmacs=), which opens a widget login buffer
-pre-filled from =PGDATABASE=/=PGHOST=/=PGUSER=/… environment variables.
-=pgmacs-open-uri= instead takes a =postgresql://user:pass@host:port/dbname=
-connection string non-interactively.
+# Launch with =SPC o d= (or =M-x pgmacs=), which opens a widget login buffer
+# pre-filled from =PGDATABASE=/=PGHOST=/=PGUSER=/… environment variables.
+# =pgmacs-open-uri= instead takes a =postgresql://user:pass@host:port/dbname=
+# connection string non-interactively.
 
-*** No background worker thread
-PGmacs defaults =pgmacs-use-worker-thread= to =t=: on connect, =pgmacs-open= spawns
-an Emacs Lisp thread that opens a *second* database connection and drives it with
-blocking network I/O in a =while t= loop.  Emacs's Lisp threads are cooperative and
-share one global lock, so a thread parked in =accept-process-output= can starve the
-main thread and freeze the whole editor — which is exactly what happens right after
-you click *Connect*.  (Upstream even ships a "restart the worker in case it died"
-workaround, a sign this path is fragile.)  We set it to =nil= so every metadata
-query runs synchronously on the main thread: slightly less responsive on slow
-links, but it never hangs.
+# *** No background worker thread
+# PGmacs defaults =pgmacs-use-worker-thread= to =t=: on connect, =pgmacs-open= spawns
+# an Emacs Lisp thread that opens a *second* database connection and drives it with
+# blocking network I/O in a =while t= loop.  Emacs's Lisp threads are cooperative and
+# share one global lock, so a thread parked in =accept-process-output= can starve the
+# main thread and freeze the whole editor — which is exactly what happens right after
+# you click *Connect*.  (Upstream even ships a "restart the worker in case it died"
+# workaround, a sign this path is fragile.)  We set it to =nil= so every metadata
+# query runs synchronously on the main thread: slightly less responsive on slow
+# links, but it never hangs.
 
-*** Evil state
-Like mu4e (see that section), we run without evil-collection, so PGmacs's
-navigation buffers would open in evil *normal* state, where single keys (=RET=,
-=d=, =e=, =S=, =DEL=, =+=…) are shadowed by evil motions and its native table
-commands become unreachable.  PGmacs uses one major mode — =pgmacs-mode= — for
-*all* its browsing views (table list, row list, process list, …), swapping only
-the local keymap per view, so forcing that single mode into *emacs* state hands
-every key back to PGmacs.
+# *** Evil state
+# Like mu4e (see that section), we run without evil-collection, so PGmacs's
+# navigation buffers would open in evil *normal* state, where single keys (=RET=,
+# =d=, =e=, =S=, =DEL=, =+=…) are shadowed by evil motions and its native table
+# commands become unreachable.  PGmacs uses one major mode — =pgmacs-mode= — for
+# *all* its browsing views (table list, row list, process list, …), swapping only
+# the local keymap per view, so forcing that single mode into *emacs* state hands
+# every key back to PGmacs.
 
-The login, cell-edit and insert-row buffers are a *separate* problem: they are
-plain =widget= buffers left in =fundamental-mode=, **not** =pgmacs-mode=, so
-=evil-set-initial-state= never reaches them and evil opens them in its default
-*normal* state — letters fire motions instead of typing into the fields.  Since
-=evil-set-initial-state= keys off major mode only, we match these buffers by *name*
-(they are all =*PGmacs …widget*=) via =evil-buffer-regexps= and force *emacs* state
-so =widget-keymap= receives every key.
+# The login, cell-edit and insert-row buffers are a *separate* problem: they are
+# plain =widget= buffers left in =fundamental-mode=, **not** =pgmacs-mode=, so
+# =evil-set-initial-state= never reaches them and evil opens them in its default
+# *normal* state — letters fire motions instead of typing into the fields.  Since
+# =evil-set-initial-state= keys off major mode only, we match these buffers by *name*
+# (they are all =*PGmacs …widget*=) via =evil-buffer-regexps= and force *emacs* state
+# so =widget-keymap= receives every key.
 
-#+begin_src emacs-lisp
-(use-package! pgmacs
-  :commands (pgmacs pgmacs-open pgmacs-open-uri pgmacs-open-string)
-  :init
-  ;; Run queries on the main thread — the background worker thread deadlocks Emacs
-  ;; on connect (see "No background worker thread" above).
-  (setq pgmacs-use-worker-thread nil)
-  (map! :leader
-        (:prefix ("o" . "open")
-         :desc "PGmacs (Postgres)" "d" #'pgmacs))
-  :config
-  ;; No evil-collection here, so hand every key back to PGmacs's own keymaps.
-  (evil-set-initial-state 'pgmacs-mode 'emacs)
-  ;; The login/cell-edit/insert-row widget buffers aren't pgmacs-mode, so the line
-  ;; above misses them and evil leaves them in *normal* state.  Match by buffer name
-  ;; and force emacs state so their widget fields are directly editable.
-  (add-to-list 'evil-buffer-regexps '("\\*PGmacs.*widget\\*" . emacs))
-  ;; Upstream `pgmacs' switch-to-buffers the login buffer and inserts its widgets
-  ;; without ever erasing it (it resets locals/overlays but not text), so a second
-  ;; `SPC o d' stacks another whole copy of the form on top of the first.  Kill any
-  ;; stale widget buffer first so each invocation renders the form exactly once.
-  (defadvice! +pgmacs--fresh-login-buffer-a (&rest _)
-    "Discard a stale `*PGmacs connection widget*' buffer before `pgmacs' redraws."
-    :before #'pgmacs
-    (when-let* ((buf (get-buffer "*PGmacs connection widget*")))
-      (kill-buffer buf))))
+# #+begin_src emacs-lisp
+# (use-package! pgmacs
+#   :commands (pgmacs pgmacs-open pgmacs-open-uri pgmacs-open-string)
+#   :init
+#   ;; Run queries on the main thread — the background worker thread deadlocks Emacs
+#   ;; on connect (see "No background worker thread" above).
+#   (setq pgmacs-use-worker-thread nil)
+#   (map! :leader
+#         (:prefix ("o" . "open")
+#          :desc "PGmacs (Postgres)" "d" #'pgmacs))
+#   :config
+#   ;; No evil-collection here, so hand every key back to PGmacs's own keymaps.
+#   (evil-set-initial-state 'pgmacs-mode 'emacs)
+#   ;; The login/cell-edit/insert-row widget buffers aren't pgmacs-mode, so the line
+#   ;; above misses them and evil leaves them in *normal* state.  Match by buffer name
+#   ;; and force emacs state so their widget fields are directly editable.
+#   (add-to-list 'evil-buffer-regexps '("\\*PGmacs.*widget\\*" . emacs))
+#   ;; Upstream `pgmacs' switch-to-buffers the login buffer and inserts its widgets
+#   ;; without ever erasing it (it resets locals/overlays but not text), so a second
+#   ;; `SPC o d' stacks another whole copy of the form on top of the first.  Kill any
+#   ;; stale widget buffer first so each invocation renders the form exactly once.
+#   (defadvice! +pgmacs--fresh-login-buffer-a (&rest _)
+#     "Discard a stale `*PGmacs connection widget*' buffer before `pgmacs' redraws."
+#     :before #'pgmacs
+#     (when-let* ((buf (get-buffer "*PGmacs connection widget*")))
+#       (kill-buffer buf))))
 
-;; PGmacs's upstream faces assume a light background and a proportional font,
-;; which look broken on our dark doom-one theme: `pgmacs-table-data' hardcodes
-;; a *black* foreground (invisible on the #282c34 background) and `pgmacstbl'
-;; (the table's base face) inherits `variable-pitch', so cell columns render in
-;; a proportional font and no longer line up under the monospace header.
-;; Re-base both on `fixed-pitch' and drop the black foreground so it inherits
-;; the theme's default color.  `custom-set-faces!' is theme-aware, so this is
-;; reapplied if you switch themes.
-(custom-set-faces!
-  '(pgmacstbl :inherit fixed-pitch)
-  '(pgmacs-table-data :inherit fixed-pitch))
-#+end_src
+# ;; PGmacs's upstream faces assume a light background and a proportional font,
+# ;; which look broken on our dark doom-one theme: `pgmacs-table-data' hardcodes
+# ;; a *black* foreground (invisible on the #282c34 background) and `pgmacstbl'
+# ;; (the table's base face) inherits `variable-pitch', so cell columns render in
+# ;; a proportional font and no longer line up under the monospace header.
+# ;; Re-base both on `fixed-pitch' and drop the black foreground so it inherits
+# ;; the theme's default color.  `custom-set-faces!' is theme-aware, so this is
+# ;; reapplied if you switch themes.
+# (custom-set-faces!
+#   '(pgmacstbl :inherit fixed-pitch)
+#   '(pgmacs-table-data :inherit fixed-pitch))
+# #+end_src
