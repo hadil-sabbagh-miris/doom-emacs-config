@@ -178,6 +178,477 @@ Emacs registers are compartments where you can save text, rectangles and positio
 #+END_SRC
 
 
+** COPY & PASTE
+Context-aware copy and paste, all of it hanging off a new 'SPC y' prefix.  The design rule is that plain 'p', 'P', 'C-y' and 'SPC i y' keep the behavior they have always had — every opinionated transform is an explicit named command you have to ask for.  The single exception is CRLF normalization, which is applied to text arriving from the system clipboard because a literal carriage return in a buffer is never something you wanted, and removing it cannot change *where* the pasted text lands.  Anything that could move a paste (the final newline) or that is stylistically debatable (per-line trailing whitespace, which is load-bearing for markdown hard line breaks) happens only inside 'SPC y p' and 'SPC y s'.
+
+| KEYBINDING | WHAT IT DOES                                                              |
+|------------+---------------------------------------------------------------------------|
+| SPC y y    | /Search the clipboard history (persisted across restarts)/                  |
+| SPC y t    | /Copy the whole token at point — URL, UUID, path, email, SHA or symbol/     |
+| SPC y l    | /Copy the current file path with line number/                              |
+| SPC y e    | /Copy the syntax node at point; repeat to widen to the enclosing node/      |
+| SPC y f    | /Copy the enclosing function/                                              |
+| SPC y c    | /Copy the enclosing type or class/                                         |
+| SPC y p    | /Paste normalized, dedented and reindented to the destination/              |
+| SPC y s    | /Paste with copy artifacts stripped (line numbers, diff markers, prompts)/  |
+| SPC y u    | /Paste a clipboard URL as an org or markdown link ('SPC u' fetches title)/   |
+| SPC y m    | /Toggle the external clipboard monitor/                                    |
+
+*** Clipboard core
+Pure string transforms shared by everything below.  They are deliberately kept free of buffer state so they can be exercised on fixture strings directly.
+
+'+cp/normalize-eol' is the only one wired into the plain paste path; the rest are called explicitly from the paste commands.
+
+#+begin_src emacs-lisp
+(defun +cp/normalize-eol (text)
+  "Return TEXT with CRLF converted to LF and stray CR characters dropped."
+  (if (stringp text)
+      (replace-regexp-in-string
+       "\r" "" (replace-regexp-in-string "\r\n" "\n" text))
+    text))
+
+(defun +cp/trim (text)
+  "Return TEXT without per-line trailing whitespace or trailing newlines."
+  (if (stringp text)
+      (replace-regexp-in-string
+       "\n+\\'" "" (replace-regexp-in-string "[ \t]+$" "" text))
+    text))
+
+(defun +cp/dedent (text)
+  "Return TEXT with the indentation common to all its non-blank lines removed."
+  (if (not (stringp text))
+      text
+    (let* ((lines (split-string text "\n"))
+           (indents (delq nil (mapcar (lambda (line)
+                                        (unless (string-blank-p line)
+                                          (string-match "\\`[ \t]*" line)
+                                          (match-end 0)))
+                                      lines)))
+           (common (and indents (apply #'min indents))))
+      (if (or (null common) (zerop common))
+          text
+        (mapconcat (lambda (line)
+                     (if (string-blank-p line) line (substring line common)))
+                   lines "\n")))))
+
+(defconst +cp/--cruft-rules
+  '(("\\`[ \t]*[0-9]+[ \t]*[|:][ \t]?" . 0.8)   ; "12| code", "12: code"
+    ("\\`[ \t]*[0-9]+[ \t][ \t]*"      . 0.8)   ; "  12  code"
+    ("\\`[ \t]*> ?"                    . 0.8)   ; quoted mail / markdown
+    ("\\`[ \t]*\\$ "                   . 0.0))  ; shell prompt
+  "Alist of leading-cruft REGEXP to the fraction of non-blank lines that must match.
+A rule only fires when enough lines match it, so a stray match in real code is
+left alone.  A threshold of 0.0 means the rule always applies, per line.")
+
+(defun +cp/--fraction-matching (lines regexp)
+  "Return the fraction of non-blank LINES matching REGEXP."
+  (let ((non-blank (seq-remove #'string-blank-p lines)))
+    (if (null non-blank)
+        0.0
+      (/ (float (seq-count (lambda (line) (string-match-p regexp line)) non-blank))
+         (length non-blank)))))
+
+(defun +cp/strip-cruft (text)
+  "Return TEXT with leading copy artifacts removed.
+Handles unified-diff markers, gutter line numbers, quote markers and shell
+prompts.  Each rule is gated on how many lines match, so a lone `-' bullet or
+a `+' in real code survives."
+  (if (not (stringp text))
+      text
+    (let ((lines (split-string text "\n")))
+      ;; Diff markers are only peeled from something that really looks like a
+      ;; diff: a hunk header, or both `+' and `-' lines present.  A markdown
+      ;; bullet list uses one marker consistently and never both, which is what
+      ;; keeps "- one / - two" from becoming " one /  two".  Headers are dropped
+      ;; before the ratio is measured, otherwise a short hunk fails its own test.
+      (let* ((header-re "\\`\\(?:@@ \\|\\+\\+\\+ \\|--- \\|index \\|diff --git \\)")
+             (hunk (seq-some (lambda (line) (string-match-p "\\`@@ " line)) lines))
+             (body (seq-remove (lambda (line) (string-match-p header-re line)) lines)))
+        (when (and (>= (+cp/--fraction-matching body "\\`[-+ ]") 0.8)
+                   (or hunk
+                       (and (seq-some (lambda (line) (string-match-p "\\`\\+" line)) body)
+                            (seq-some (lambda (line) (string-match-p "\\`-" line)) body))))
+          (setq lines (mapcar (lambda (line)
+                                (if (string-match-p "\\`[-+ ]" line)
+                                    (substring line 1)
+                                  line))
+                              body))))
+      (dolist (rule +cp/--cruft-rules)
+        (when (>= (+cp/--fraction-matching lines (car rule)) (cdr rule))
+          (setq lines (mapcar (lambda (line)
+                                (replace-regexp-in-string (car rule) "" line))
+                              lines))))
+      (mapconcat #'identity lines "\n"))))
+#+end_src
+
+*** Clipboard history
+Doom already persists the kill ring through 'savehist' and already has a
+searchable picker, so there is little to do here beyond a bigger ring.
+
+The one real gap: Emacs only reads the system clipboard at yank time, so
+anything you copy in Chrome or Slack *between* yanks is lost — only the latest
+survives.  '+cp/clipboard-monitor-mode' polls the clipboard on a timer and
+records new values in the kill ring, which is what makes external copies show
+up in 'SPC y y'.
+
+=NOTE=: the savehist file is plaintext, so anything you copy — including
+'pass' secrets — is written to disk.  Toggle the monitor off with 'SPC y m'
+before copying credentials if that matters.
+
+#+begin_src emacs-lisp
+(setq kill-ring-max 500)
+
+;; Normalize line endings on the way in from the system clipboard.  This is the
+;; only transform that touches the plain `p' / `C-y' path.  Internal kills are
+;; untouched, so `yy' and `dd' keep their evil linewise semantics.
+(defun +cp/normalize-eol-return-a (value)
+  "Normalize line endings in VALUE, a string or list of strings."
+  (cond ((stringp value) (+cp/normalize-eol value))
+        ((consp value) (mapcar #'+cp/normalize-eol value))
+        (t value)))
+
+(advice-add 'gui-selection-value :filter-return #'+cp/normalize-eol-return-a)
+
+(defvar +cp/clipboard-monitor-timer nil
+  "Repeating timer used by `+cp/clipboard-monitor-mode'.")
+
+(defvar +cp/clipboard-last nil
+  "Last clipboard value seen by `+cp/clipboard-monitor-tick'.")
+
+(defun +cp/clipboard-monitor-tick ()
+  "Record a newly-seen external clipboard value in the kill ring."
+  (let ((text (ignore-errors (gui-get-selection 'CLIPBOARD 'STRING))))
+    (when (and (stringp text)
+               (not (string-blank-p text))
+               (not (equal text +cp/clipboard-last)))
+      (setq +cp/clipboard-last text)
+      (let ((clean (+cp/normalize-eol text)))
+        (unless (equal clean (car kill-ring))
+          ;; Don't echo the value straight back to the clipboard.
+          (let ((interprogram-cut-function nil))
+            (kill-new clean)))))))
+
+(define-minor-mode +cp/clipboard-monitor-mode
+  "Poll the system clipboard and record external copies in the kill ring."
+  :global t
+  :init-value nil
+  (if +cp/clipboard-monitor-mode
+      (unless +cp/clipboard-monitor-timer
+        (setq +cp/clipboard-last (ignore-errors (gui-get-selection 'CLIPBOARD 'STRING))
+              +cp/clipboard-monitor-timer
+              (run-with-timer 2 2 #'+cp/clipboard-monitor-tick)))
+    (when +cp/clipboard-monitor-timer
+      (cancel-timer +cp/clipboard-monitor-timer)
+      (setq +cp/clipboard-monitor-timer nil))))
+
+(defun +cp/enable-clipboard-monitor-h ()
+  "Turn on `+cp/clipboard-monitor-mode' once Emacs is interactive."
+  (when (display-graphic-p)
+    (+cp/clipboard-monitor-mode +1)))
+
+(add-hook 'doom-first-input-hook #'+cp/enable-clipboard-monitor-h)
+#+end_src
+
+*** Copy thing at point
+Emacs word boundaries break on '-', '/' and ':', so 'yiw' on a UUID or a URL
+gets you a fragment.  '+cp/copy-thing-at-point' scans the current line for
+tokens whose bounds contain point and copies the whole thing.
+
+Types are tried most-specific first, so a UUID is never mistaken for a git SHA
+even though its segments are all hex.  The command echoes which type it decided
+on, so the guess is always visible.
+
+#+begin_src emacs-lisp
+(defvar +cp/thing-patterns
+  '((uuid . "\\b[0-9a-fA-F]\\{8\\}-[0-9a-fA-F]\\{4\\}-[0-9a-fA-F]\\{4\\}-[0-9a-fA-F]\\{4\\}-[0-9a-fA-F]\\{12\\}\\b")
+    (sha  . "\\b[0-9a-f]\\{7,40\\}\\b")
+    (path . "\\(?:~\\|\\.\\.?\\)?/[A-Za-z0-9._~/@%+-]+\\|\\b[A-Za-z0-9._-]+/[A-Za-z0-9._~/@%+-]+"))
+  "Alist of TYPE to regexp used by `+cp/thing-bounds'.
+URL and email are handled by `bounds-of-thing-at-point' instead.")
+
+(defun +cp/--regexp-bounds-on-line (regexp pt)
+  "Return (BEG . END) of the first match of REGEXP on this line containing PT."
+  (save-excursion
+    (goto-char (line-beginning-position))
+    (let ((eol (line-end-position))
+          found)
+      (while (and (not found) (re-search-forward regexp eol t))
+        (if (and (<= (match-beginning 0) pt) (<= pt (match-end 0)))
+            (setq found (cons (match-beginning 0) (match-end 0)))
+          ;; Guard against a zero-width match spinning forever.
+          (when (= (match-beginning 0) (match-end 0))
+            (forward-char 1))))
+      found)))
+
+(defun +cp/thing-bounds ()
+  "Return (TYPE BEG . END) for the most specific token at point, or nil."
+  (let ((pt (point)))
+    (cl-loop for (type . getter) in
+             `((uuid   . ,(lambda () (+cp/--regexp-bounds-on-line
+                                      (alist-get 'uuid +cp/thing-patterns) pt)))
+               (url    . ,(lambda () (bounds-of-thing-at-point 'url)))
+               (email  . ,(lambda () (bounds-of-thing-at-point 'email)))
+               (sha    . ,(lambda () (+cp/--regexp-bounds-on-line
+                                      (alist-get 'sha +cp/thing-patterns) pt)))
+               (path   . ,(lambda () (+cp/--regexp-bounds-on-line
+                                      (alist-get 'path +cp/thing-patterns) pt)))
+               (symbol . ,(lambda () (bounds-of-thing-at-point 'symbol))))
+             for bounds = (ignore-errors (funcall getter))
+             when bounds return (cons type bounds))))
+
+(defun +cp/copy-thing-at-point ()
+  "Copy the whole token at point: URL, UUID, path, email, SHA or symbol."
+  (interactive)
+  (let ((hit (+cp/thing-bounds)))
+    (if (null hit)
+        (message "Nothing copyable at point")
+      (let ((text (buffer-substring-no-properties (cadr hit) (cddr hit))))
+        (kill-new text)
+        (message "Copied %s: %s" (car hit) text)))))
+#+end_src
+
+*** Structural copy
+Syntax-aware copying built on the built-in 'treesit', not the older
+'tree-sitter' package.  Grammars are only installed for some languages, so
+every command degrades gracefully: 'SPC y e' falls back to 'expand-region' and
+'SPC y f' falls back to 'beginning-of-defun', which means copying a whole
+'use-package!' block inside this very file still works.
+
+'SPC y e' replaces the previous kill on each repeat rather than pushing a new
+one, so stepping out four levels leaves one entry in the ring instead of four.
+
+#+begin_src emacs-lisp
+(require 'pulse)
+
+(defvar +cp/node-types
+  ;; Go's `type_spec' is the inner node, so listing it would stop the upward
+  ;; walk early and copy "Point struct {...}" without the `type' keyword.
+  '((go         (function "function_declaration" "method_declaration" "func_literal")
+                (type     "type_declaration"))
+    (python     (function "function_definition" "lambda")
+                (type     "class_definition"))
+    (javascript (function "function_declaration" "method_definition"
+                          "arrow_function" "function_expression")
+                (type     "class_declaration"))
+    (typescript (function "function_declaration" "method_definition"
+                          "arrow_function" "function_expression")
+                (type     "class_declaration" "interface_declaration"
+                          "type_alias_declaration"))
+    (tsx        (function "function_declaration" "method_definition"
+                          "arrow_function" "function_expression")
+                (type     "class_declaration" "interface_declaration"
+                          "type_alias_declaration")))
+  "Per-language tree-sitter node types for `+cp/copy-enclosing-function' and
+`+cp/copy-enclosing-type'.")
+
+(defun +cp/--lang ()
+  "Return the tree-sitter language at point, or nil."
+  (or (and (fboundp 'treesit-language-at)
+           (ignore-errors (treesit-language-at (point))))
+      (when-let ((parser (car (treesit-parser-list))))
+        (treesit-parser-language parser))))
+
+(defun +cp/--node-types (kind)
+  "Return the node type names for KIND (`function' or `type') at point."
+  (alist-get kind (alist-get (+cp/--lang) +cp/node-types)))
+
+(defun +cp/--copy-region (beg end &optional replace)
+  "Copy BEG..END, pulsing the region.  With REPLACE, overwrite the last kill."
+  (kill-new (buffer-substring-no-properties beg end) replace)
+  (pulse-momentary-highlight-region beg end))
+
+(defvar +cp/--expand-node nil
+  "Node most recently copied by `+cp/copy-node-expand'.")
+
+(defun +cp/--widen-node (node)
+  "Return the nearest ancestor of NODE with strictly larger bounds, or nil."
+  (let ((beg (treesit-node-start node))
+        (end (treesit-node-end node))
+        (parent (treesit-node-parent node))
+        result)
+    (while (and parent (not result))
+      (if (and (= (treesit-node-start parent) beg)
+               (= (treesit-node-end parent) end))
+          (setq parent (treesit-node-parent parent))
+        (setq result parent)))
+    result))
+
+(defun +cp/copy-node-expand ()
+  "Copy the syntax node at point.  Repeat to widen to the enclosing node."
+  (interactive)
+  (if (not (treesit-parser-list))
+      (if (fboundp 'er/expand-region)
+          (call-interactively #'er/expand-region)
+        (message "No tree-sitter parser here, and expand-region is unavailable"))
+    (let* ((repeat (eq last-command '+cp/copy-node-expand))
+           (node (if (and repeat +cp/--expand-node)
+                     (+cp/--widen-node +cp/--expand-node)
+                   (treesit-node-at (point)))))
+      (if (null node)
+          (message "No enclosing node to expand to")
+        (setq +cp/--expand-node node)
+        (let ((beg (treesit-node-start node))
+              (end (treesit-node-end node)))
+          (+cp/--copy-region beg end repeat)
+          (message "Copied %s (%d chars)" (treesit-node-type node) (- end beg)))))))
+
+(defun +cp/--copy-parent-of-kind (kind label)
+  "Copy the nearest ancestor node of KIND.  Return non-nil on success."
+  (let* ((types (and (treesit-parser-list) (+cp/--node-types kind)))
+         (node (and types
+                    (ignore-errors
+                      (treesit-parent-until
+                       (treesit-node-at (point))
+                       (lambda (n) (member (treesit-node-type n) types))
+                       t)))))
+    (when node
+      (let ((beg (treesit-node-start node))
+            (end (treesit-node-end node)))
+        (+cp/--copy-region beg end)
+        (message "Copied %s: %s (%d chars)" label (treesit-node-type node) (- end beg))
+        t))))
+
+(defun +cp/copy-enclosing-function ()
+  "Copy the enclosing function.
+Falls back to `beginning-of-defun' / `end-of-defun' outside tree-sitter modes,
+which is what makes this work in elisp."
+  (interactive)
+  (unless (+cp/--copy-parent-of-kind 'function "function")
+    (condition-case nil
+        (let (beg end)
+          (save-excursion
+            (beginning-of-defun)
+            (setq beg (point))
+            (end-of-defun)
+            (setq end (point)))
+          (if (and beg end (< beg end))
+              (progn (+cp/--copy-region beg end)
+                     (message "Copied defun (%d chars)" (- end beg)))
+            (message "No enclosing function here")))
+      (error (message "No enclosing function here")))))
+
+(defun +cp/copy-enclosing-type ()
+  "Copy the enclosing type or class.  Requires a tree-sitter mode."
+  (interactive)
+  (unless (+cp/--copy-parent-of-kind 'type "type")
+    (message "No enclosing type/class here (needs a tree-sitter mode)")))
+#+end_src
+
+*** Paste transforms
+Explicit paste variants.  All of them read the current kill, replace the active
+region if there is one, and compose the pure transforms above.
+
+The reindent in 'SPC y p' is skipped inside strings and comments, and in org,
+markdown, yaml and text modes — that guard is the whole reason the command is
+safe to reach for reflexively.  'SPC y u' inserts a bare link by default and
+only fetches the page title under 'SPC u', because that fetch is synchronous
+and would otherwise let a slow host stall Emacs.
+
+#+begin_src emacs-lisp
+(defun +cp/--reindent-ok-p ()
+  "Return non-nil if reindenting pasted text at point is safe."
+  (not (or (derived-mode-p 'org-mode 'markdown-mode 'yaml-mode 'yaml-ts-mode
+                           'text-mode 'conf-mode 'fundamental-mode)
+           (let ((state (syntax-ppss)))
+             (or (nth 3 state) (nth 4 state))))))
+
+(defun +cp/--insert-transformed (text &optional reindent)
+  "Insert TEXT at point, replacing the region, optionally reindenting it."
+  (when (use-region-p)
+    (delete-region (region-beginning) (region-end))
+    (when (and (bound-and-true-p evil-local-mode) (fboundp 'evil-normal-state))
+      (evil-normal-state)))
+  ;; In normal state the cursor sits *on* a character, so step past it to get
+  ;; `p'-like placement rather than `P'-like.
+  (when (and (bound-and-true-p evil-local-mode)
+             (fboundp 'evil-normal-state-p)
+             (evil-normal-state-p)
+             (not (eolp)))
+    (forward-char 1))
+  (let ((ok (+cp/--reindent-ok-p))
+        (beg (point)))
+    (insert text)
+    (when (and reindent ok (string-match-p "\n" text))
+      (indent-region beg (point)))))
+
+(defun +cp/--prepare (text &rest transforms)
+  "Normalize TEXT, apply TRANSFORMS, trim it, and dedent it if multi-line."
+  (let ((clean (+cp/normalize-eol text)))
+    (dolist (fn transforms)
+      (setq clean (funcall fn clean)))
+    (setq clean (+cp/trim clean))
+    (if (string-match-p "\n" clean) (+cp/dedent clean) clean)))
+
+(defun +cp/paste-smart ()
+  "Paste the clipboard normalized, dedented and reindented to the destination."
+  (interactive)
+  (let ((text (current-kill 0)))
+    (if (not (stringp text))
+        (message "Nothing to paste")
+      (+cp/--insert-transformed (+cp/--prepare text) t))))
+
+(defun +cp/paste-stripped ()
+  "Paste the clipboard with copy artifacts stripped, then reindented.
+Removes gutter line numbers, unified-diff markers, shell prompts and quote
+markers before inserting."
+  (interactive)
+  (let ((text (current-kill 0)))
+    (if (not (stringp text))
+        (message "Nothing to paste")
+      (+cp/--insert-transformed (+cp/--prepare text #'+cp/strip-cruft) t))))
+
+(defun +cp/--url-title (url)
+  "Return the HTML title of URL, or nil if it cannot be fetched."
+  (require 'org-web-tools nil t)
+  (when (and (fboundp 'org-web-tools--get-url)
+             (fboundp 'org-web-tools--html-title))
+    (ignore-errors (org-web-tools--html-title (org-web-tools--get-url url)))))
+
+(defun +cp/paste-as-link (&optional fetch-title)
+  "Insert the clipboard URL as a link appropriate to the current mode.
+With prefix arg FETCH-TITLE, fetch the page title to use as the description.
+An active region supplies the description instead."
+  (interactive "P")
+  (let* ((raw (current-kill 0))
+         (url (and (stringp raw) (string-trim (+cp/normalize-eol raw)))))
+    (if (not (and url (string-match-p
+                       "\\`\\(?:https?\\|ftp\\|file\\)://[^[:space:]]+\\'" url)))
+        (message "Clipboard does not hold a URL")
+      (let ((desc (cond
+                   ((use-region-p)
+                    (prog1 (buffer-substring-no-properties
+                            (region-beginning) (region-end))
+                      (delete-region (region-beginning) (region-end))))
+                   (fetch-title (or (+cp/--url-title url) url))
+                   (t url))))
+        (cond
+         ((derived-mode-p 'org-mode) (insert (format "[[%s][%s]]" url desc)))
+         ((derived-mode-p 'markdown-mode) (insert (format "[%s](%s)" desc url)))
+         (t (insert url)
+            (message "Not a link-aware mode; inserted the bare URL")))))))
+#+end_src
+
+*** Keybindings
+'SPC y y' deliberately duplicates Doom's existing 'SPC i y' so the whole family
+is discoverable in one place; 'SPC i y' is left alone.  'SPC y l' finally binds
+'copy-file-path-with-line', which is defined further down in this file.
+
+#+begin_src emacs-lisp
+(map! :leader
+      (:prefix ("y" . "copy/paste")
+       :desc "Clipboard history"        "y" #'counsel-yank-pop
+       :desc "Copy thing at point"      "t" #'+cp/copy-thing-at-point
+       :desc "Copy path:line"           "l" #'copy-file-path-with-line
+       :desc "Copy node (expand)"       "e" #'+cp/copy-node-expand
+       :desc "Copy enclosing function"  "f" #'+cp/copy-enclosing-function
+       :desc "Copy enclosing type"      "c" #'+cp/copy-enclosing-type
+       :desc "Smart paste"              "p" #'+cp/paste-smart
+       :desc "Paste stripped"           "s" #'+cp/paste-stripped
+       :desc "Paste URL as link"        "u" #'+cp/paste-as-link
+       :desc "Toggle clipboard monitor" "m" #'+cp/clipboard-monitor-mode))
+#+end_src
+
+
 ** ZAP TO CHAR
 Emacs provides a 'zap-to-char' command that kills from the current point to a character.  It is bound to 'M-z' in standard GNU Emacs but since Doom Emacs uses 'SPC' as its leader key and does not have 'SPC z' binded to anything, it just makes since to use it for 'zap-to-char'.  Note that 'zap-to-char' can be used with the universal argument 'SPC u' to modify its behavior.  Examples of 'zap-to-char' usage are listed in the table below:
 
