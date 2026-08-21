@@ -3119,6 +3119,10 @@ fresh empty map — which is the bug that had silently wiped =SPC t=, =SPC w=,
 ;; struct. `active-diffs' non-empty is the exact "blocked on your review"
 ;; signal; `last-used' is the exact recency. There is no busy/idle slot and
 ;; this deliberately does not invent one.
+;;
+;; `active-diffs' is a hash table allocated unconditionally when the session
+;; is constructed, so it is always non-nil even with nothing awaiting review.
+;; The signal is non-EMPTY, not non-nil, hence the explicit count check below.
 (defun +ghostel-claude-agents ()
   "Return `claude-code-ide' sessions as `+ghostel-core' agent plists."
   (when (boundp 'claude-code-ide-mcp--sessions)
@@ -3129,7 +3133,8 @@ fresh empty map — which is the bug that had silently wiped =SPC t=, =SPC w=,
                     (buffer-live-p (claude-code-ide-mcp-session-buffer session)))
            (push (list :buffer (claude-code-ide-mcp-session-buffer session)
                        :root (claude-code-ide-mcp-session-project-dir session)
-                       :blocked (claude-code-ide-mcp-session-active-diffs session)
+                       :blocked (let ((diffs (claude-code-ide-mcp-session-active-diffs session)))
+                                  (and (hash-table-p diffs) (> (hash-table-count diffs) 0)))
                        :last-used (claude-code-ide-mcp-session-last-used session))
                  agents)))
        claude-code-ide-mcp--sessions)
@@ -3182,8 +3187,12 @@ is displaying group (tabset) names, where the original label must win."
   "Ghostel buffers in most-recently-selected order, newest first.")
 
 (defun +ghostel--note-session-h ()
-  "Record the current buffer in `+ghostel--session-mru'."
-  (when (derived-mode-p 'ghostel-mode)
+  "Record the current buffer in `+ghostel--session-mru'.
+Guarded on `+ghostel-mru-push' being defined: this runs on every
+`buffer-list-update-hook' invocation, including ones triggered by `load'
+itself, so if the core failed to load this must degrade to a silent no-op
+rather than error out of the hook (which would abort that very load)."
+  (when (and (derived-mode-p 'ghostel-mode) (fboundp '+ghostel-mru-push))
     (setq +ghostel--session-mru
           (+ghostel-mru-push (current-buffer) +ghostel--session-mru))))
 
@@ -3225,10 +3234,16 @@ is displaying group (tabset) names, where the original label must win."
   (+ghostel-branch-cache-clear))
 
 (defun +ghostel/toggle-last-session ()
-  "Switch to the previously selected ghostel session."
+  "Switch to the previously selected ghostel session.
+From inside a ghostel session, MRU's front entry is the session itself, so
+the *second* live entry is \"last\". From anywhere else (a code buffer) the
+session you left is already the MRU's front entry, so the *first* live
+entry is \"last\"."
   (interactive)
-  (if-let* ((previous (+ghostel-mru-previous +ghostel--session-mru)))
-      (pop-to-buffer previous)
+  (if-let* ((target (if (derived-mode-p 'ghostel-mode)
+                        (+ghostel-mru-previous +ghostel--session-mru)
+                      (car (seq-filter #'buffer-live-p +ghostel--session-mru)))))
+      (pop-to-buffer target)
     (+ghostel/switch-session)))
 
 ;;; --- Pickers -----------------------------------------------------------
