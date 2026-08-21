@@ -1098,6 +1098,183 @@ Pin both faces to terminal parents to break the loop.
          :desc "Format buffer"    "f" #'eglot-format)))
 #+end_src
 
+** XREF
+=xref-show-xrefs-function= is =ivy-xref-show-xrefs= (set by Doom's =:tools
+lookup= module), so =SPC c r= renders gopls' reference list in ivy. That
+function has a bug: its =:action= records the jump as intentional only when
+=this-command= is *literally* the symbol =ivy-done=, and its =:unwind= handler
+=switch-to-buffer='s back to the origin whenever that flag is unset. The jump
+always happens — it just gets instantly reverted for every selection key that
+isn't plain =RET=: =mouse-1= (=ivy-mouse-done=), =C-j= / =C-l=
+(=ivy-alt-done=), =TAB= (=ivy-partial-or-done=).
+
+The override below swaps that test for ivy's own =ivy-exit=, which is ='done=
+for any real selection and nil only on =C-g= abort — the distinction the
+original code was reaching for. It also pre-seeds =fetched-xrefs= into the
+alist so the fetcher runs exactly once, which is what Doom's
+=+lookup--fix-ivy-xrefs= =:around= advice exists to guarantee; doing it here
+too keeps us correct no matter which advice ends up outermost.
+
+Overriding =ivy-xref-show-xrefs= (rather than rebinding
+=xref-show-xrefs-function=) also fixes the multi-result definition path, since
+=ivy-xref-show-defs= calls this function internally.
+
+One more subtlety, and the reason the =:action= below selects its window
+*outside* the =with-current-buffer=: these commands don't run bare. =SPC c d= /
+=SPC c r= are remapped to =+lookup/definition= / =+lookup/references=, which
+call =xref-find-definitions= / =xref-find-references= as *handlers*. When a
+handler returns non-nil and isn't =deferred=, =+lookup--run-handlers= treats
+=(point-marker)= as the destination and =set-window-configuration='s the
+pre-lookup layout back; =+lookup--jump-to= then =switch-to-buffer='s that
+marker. Upstream's =:action= wraps =select-window= in =with-current-buffer=,
+which unwinds the buffer change — so on return =(point-marker)= is still in the
+*origin* buffer and Doom faithfully sends you back to where you started. Only
+same-file hits appeared to work, because =xref--goto-char= had moved point in
+the origin buffer itself. Selecting the window after the
+=with-current-buffer= leaves the destination current, so the marker Doom reads
+is the one we actually jumped to.
+
+#+begin_src emacs-lisp
+(after! ivy-xref
+  (defadvice! +lookup--ivy-xref-keep-jump-a (fetcher alist)
+    "Navigate on any ivy selection, restoring point only on abort."
+    :override #'ivy-xref-show-xrefs
+    (let* ((xrefs (if (functionp fetcher)
+                      (or (assoc-default 'fetched-xrefs alist) (funcall fetcher))
+                    fetcher))
+           (alist (cons (cons 'fetched-xrefs xrefs) alist))
+           (buffer (xref--show-xref-buffer
+                    ;; `xref--show-xref-buffer' asserts a function; the old
+                    ;; calling convention hands us a plain list.
+                    (if (functionp fetcher) fetcher (lambda () xrefs))
+                    alist)))
+      (quit-window)
+      (let ((orig-buf (current-buffer))
+            (orig-pos (point)))
+        (ivy-read "xref: " (ivy-xref-make-collection xrefs)
+                  :require-match t
+                  :action
+                  (lambda (candidate)
+                    (condition-case err
+                        (let* ((marker (xref-location-marker (cdr candidate)))
+                               (buf (marker-buffer marker))
+                               ;; `xref--show-pos-in-buf' reads
+                               ;; `xref--original-window' out of the *xref*
+                               ;; buffer, so resolve the target window there…
+                               (win (with-current-buffer buffer
+                                      (xref--show-pos-in-buf marker buf))))
+                          ;; …but select it *outside* that
+                          ;; `with-current-buffer', so the destination buffer
+                          ;; is what stays current when we return.
+                          (select-window win))
+                      (user-error (message (error-message-string err)))))
+                  :unwind
+                  (lambda ()
+                    (unless (eq ivy-exit 'done)
+                      (switch-to-buffer orig-buf)
+                      (goto-char orig-pos)))
+                  :caller 'ivy-xref-show-xrefs))
+      ;; Honor `xref--show-xref-buffer''s contract by returning the buffer.
+      buffer)))
+#+end_src
+
+** FLYCHECK
+Doom's =:checkers syntax +childframe= module provides flycheck plus
+flycheck-posframe. =packages.el= pins flycheck to *v38.3*, well ahead of Doom's
+v36.0 pin, which unlocks two features configured below: inline annotations
+(=flycheck-annotate-mode=, v37+) and a native Eglot/LSP bridge.
+
+Flycheck is the single diagnostics front-end everywhere. In eglot-managed
+buffers the *Eglot bridge* (=global-flycheck-eglot-mode=) feeds the LSP
+server's diagnostics into flycheck and turns flymake off; with
+=flycheck-eglot-exclusive= nil the bridge also chains to one command checker,
+so gopls/pyright *and* golangci-lint/ruff both report.
+
+#+begin_src emacs-lisp
+(after! flycheck
+  ;; --- When checks run -------------------------------------------------
+  ;; Drop `new-line' from the default set: it fires a check on every RET,
+  ;; which is noisy while typing. `idle-change' already covers it.
+  (setq flycheck-check-syntax-automatically '(save mode-enabled idle-change
+                                              idle-buffer-switch)
+        flycheck-idle-change-delay 0.8
+        flycheck-idle-buffer-switch-delay 0.3)
+
+  ;; --- Where errors are indicated --------------------------------------
+  (setq flycheck-indication-mode 'left-fringe
+        flycheck-highlighting-mode 'symbols   ; underline the whole symbol
+        ;; v38: mark lines whose error has an available fix.
+        flycheck-fixable-indicator t
+        ;; Skip `info'-level entries when jumping with ]e / [e.
+        flycheck-navigation-minimum-level 'warning)
+
+  ;; --- Inline annotations (v37+) ---------------------------------------
+  ;; Render messages next to the code instead of only in the echo area.
+  ;; `below' under the line at point, `eol' at end-of-line elsewhere.
+  ;; Set `flycheck-annotate-other-lines-style' to nil for Neovim/Helix-style
+  ;; "current line only" display.
+  (setq flycheck-annotate-current-line-style 'below
+        flycheck-annotate-other-lines-style 'eol
+        flycheck-annotate-levels '(error warning))
+  (add-hook 'flycheck-mode-hook #'flycheck-annotate-mode)
+
+  ;; posframe (+childframe) and inline annotations both render the message,
+  ;; so let the annotation own it and stop the popup re-firing after checks.
+  (setq flycheck-auto-display-errors-after-checking nil)
+
+  ;; --- Eglot bridge ----------------------------------------------------
+  ;; nil = `eglot-check' chains to a command checker instead of being the
+  ;; buffer's only source, so LSP and linter diagnostics both show up.
+  (setq flycheck-eglot-exclusive nil
+        ;; Offer the server's "quickfix" code actions via
+        ;; `flycheck-fix-error-at-point'. Built-in only — the third-party
+        ;; flycheck-eglot package has no equivalent.
+        flycheck-eglot-code-actions t)
+
+  ;; The bridge picks its chain target as "the first checker in
+  ;; `flycheck-checkers' that supports this major mode" -- so the list order
+  ;; decides which linter runs. Default order puts `python-flake8' ahead of
+  ;; `python-ruff'; drop it so ruff is what Python chains to.
+  (setq flycheck-checkers (delq 'python-flake8 flycheck-checkers)))
+
+;; Go: `flycheck-golangci-lint-setup' pushes `golangci-lint' onto the front of
+;; `flycheck-checkers', which makes it the chain target for go-mode/go-ts-mode
+;; (ahead of the default `go-gofmt').
+(use-package! flycheck-golangci-lint
+  :after flycheck
+  :config (flycheck-golangci-lint-setup))
+
+;; Hand every eglot-managed buffer to flycheck. This disables flymake in those
+;; buffers, which is why `flymake-ruff' is no longer loaded (see ** PYTHON).
+(after! (:and flycheck eglot)
+  (global-flycheck-eglot-mode 1))
+#+end_src
+
+*** Why the third-party =flycheck-eglot= is disabled
+Doom's =:tools (lsp +eglot)= loads the third-party =flycheck-eglot= package,
+which defines =flycheck-eglot-mode=, =global-flycheck-eglot-mode= and
+=flycheck-eglot-exclusive= — the *same symbols* flycheck v38 now ships. It
+loads after flycheck, so it would silently win and the =code-actions= setting
+above would do nothing. =packages.el= disables it:
+
+#+begin_src emacs-lisp :tangle no
+(package! flycheck-eglot :disable t)   ; superseded by flycheck v38 built-in
+#+end_src
+
+*** Chain-target caveat
+=flycheck-eglot-exclusive= nil stores the chain on the =eglot-check= checker
+*globally*, not per buffer, and appends one entry per major mode visited. That
+is harmless — flycheck walks the chain and runs the first entry that both
+supports the mode and has its executable present — but it does mean the
+=flycheck-checkers= ordering above is what actually selects the linter. To see
+what a buffer resolved to, use =M-x flycheck-verify-setup=.
+
+*** Alternative: =flycheck-lsp-mode=
+v38 can also run a linter's *own* LSP server with no eglot involved —
+=flycheck-lsp-servers= maps =python-mode= → =ruff server= out of the box. That
+is a different trade-off (persistent ruff process, no chaining needed) and is
+not used here.
+
 ** DAPE
 #+begin_src emacs-lisp
 (defun my/project-root-or-default ()
@@ -1224,17 +1401,13 @@ Pin both faces to terminal parents to break the loop.
         (message "[eglot] Skipping file watcher registration (FD limit workaround)")
         nil))))
 
-(after! flycheck
-  ;; Disable flycheck for Go and Python modes (use eglot/flymake instead)
-  (add-hook 'go-mode-hook (lambda () (flycheck-mode -1)))
-  (add-hook 'go-ts-mode-hook (lambda () (flycheck-mode -1)))
-  (add-hook 'python-mode-hook (lambda () (flycheck-mode -1)))
-  (add-hook 'python-ts-mode-hook (lambda () (flycheck-mode -1))))
-
-;; Ruff linting via flymake (works alongside eglot/pyright diagnostics)
-(use-package! flymake-ruff
-  :hook ((python-mode . flymake-ruff-load)
-         (python-ts-mode . flymake-ruff-load)))
+;; NOTE: ruff linting used to run through `flymake-ruff' here. The Eglot bridge
+;; in ** FLYCHECK disables flymake in eglot-managed buffers, so that hook would
+;; never fire. Ruff now runs as flycheck's built-in `python-ruff' checker,
+;; chained after pyright's diagnostics.
+;; (use-package! flymake-ruff
+;;   :hook ((python-mode . flymake-ruff-load)
+;;          (python-ts-mode . flymake-ruff-load)))
 
 (use-package! eldoc-box
   :hook (eglot-managed-mode . eldoc-box-hover-at-point-mode)
@@ -1422,13 +1595,26 @@ EVENT is the wheel event; DIR is -1 (up) or +1 (down)."
     "<triple-wheel-up>"   #'my/claude-code-ide-wheel-up
     "<wheel-down>"        #'my/claude-code-ide-wheel-down
     "<double-wheel-down>" #'my/claude-code-ide-wheel-down
-    "<triple-wheel-down>" #'my/claude-code-ide-wheel-down)
+    "<triple-wheel-down>" #'my/claude-code-ide-wheel-down
+    ;; Swallow ctrl-wheel zoom. Ghostel renders pixel-anchored, so a scaled
+    ;; buffer cell drifts overlays by (cell-height - frame-char-height) px per
+    ;; row and the region highlight lands below the cursor, worse further down.
+    "C-<wheel-up>"          #'ignore
+    "C-<double-wheel-up>"   #'ignore
+    "C-<triple-wheel-up>"   #'ignore
+    "C-<wheel-down>"        #'ignore
+    "C-<double-wheel-down>" #'ignore
+    "C-<triple-wheel-down>" #'ignore)
   (defvar my/claude-code-ide--wheel-emulation-alist
     `((my/claude-code-ide--wheel-intercept . ,my/claude-code-ide--wheel-map))
     "`emulation-mode-map-alists' entry; active per-buffer via the flag above.")
   (advice-add
    'claude-code-ide--setup-terminal-keybindings :after
    (defun my/claude-code-ide-bind-wheel ()
+     ;; Heal a buffer that already drifted before the ctrl-wheel binding above
+     ;; was in place; unlike the throttle this is independent of no-flicker.
+     (when (derived-mode-p 'vterm-mode 'ghostel-mode)
+       (text-scale-set 0))
      ;; Only meaningful with no-flicker on (Claude owns the transcript; native
      ;; Emacs scroll is inert). Arm our throttle in this buffer and re-assert
      ;; our emulation entry at the front — ghostel prepends its own entry when
