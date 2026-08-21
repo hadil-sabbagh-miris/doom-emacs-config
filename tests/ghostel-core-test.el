@@ -325,4 +325,35 @@ the asterisks go."
         (should (equal b (+ghostel-mru-previous (list a dead b))))
       (kill-buffer a) (kill-buffer b))))
 
+;;; Buffer-name namespacing
+;;
+;; Regression: a session named "doom 2" produced the buffer `*doom 2*', which
+;; matched Doom's own popup rule "^\\*\\(?:doom \\|Pp E\\)" and was displayed
+;; as a four-line popup at the bottom of the frame with `(select . ignore)'.
+;; The namespace prefix keeps user-chosen text off that `^\*' anchor.
+
+(ert-deftest +ghostel-buffer-name/namespaces-the-session-name ()
+  (should (equal "*ghostel:services*" (+ghostel-buffer-name "services"))))
+
+(ert-deftest +ghostel-buffer-name/does-not-collide-with-doom-popup-rule ()
+  ;; The exact name from the reported failure.
+  (let ((name (+ghostel-buffer-name "doom 2")))
+    (should-not (string-match-p "\\`\\*\\(?:doom \\|Pp E\\)" name))))
+
+(ert-deftest +ghostel-session-name/strips-the-namespace ()
+  (+ghostel-test--with-session '(:identity nil)
+    (rename-buffer (+ghostel-buffer-name "doom 2") t)
+    (should (equal "doom 2" (+ghostel-session-name buf)))))
+
+(ert-deftest +ghostel-session-name/strips-the-namespace-keeping-disambiguator ()
+  (+ghostel-test--with-session '(:identity nil)
+    (rename-buffer (concat (+ghostel-buffer-name "doom 2") "<2>") t)
+    (should (equal "doom 2<2>" (+ghostel-session-name buf)))))
+
+(ert-deftest +ghostel-session-name/still-handles-an-unprefixed-agent-buffer ()
+  ;; Agent buffers are not created by this feature and carry no prefix.
+  (+ghostel-test--with-session '(:identity nil)
+    (rename-buffer "*claude-code[doom]*" t)
+    (should (equal "claude-code[doom]" (+ghostel-session-name buf)))))
+
 (provide 'ghostel-core-test)

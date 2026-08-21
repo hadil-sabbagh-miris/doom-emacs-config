@@ -3087,8 +3087,24 @@ Never mutates AGENTS."
                   (t (time-less-p (or (plist-get b :last-used) 0)
                                   (or (plist-get a :last-used) 0))))))))
 
+(defconst +ghostel-buffer-name-prefix "ghostel:"
+  "Namespace prefix carried inside a session buffer's asterisks.
+Without it, the user's chosen session name sits at the FRONT of the global
+buffer-name namespace, where every `^\\*'-anchored `display-buffer-alist'
+rule can claim it.  A session named \"doom 2\" produced `*doom 2*', which
+matches the popup rule Doom ships for its own buffers,
+\"^\\\\*\\\\(?:doom \\\\|Pp E\\\\)\", and was shunted into a four-line
+`+popup-buffer' at the bottom of the frame carrying `(select . ignore)' —
+so it was never even selected, and read as a broken minibuffer.  Nothing
+was special about that name: any collision with a Doom or package rule
+does the same.  Prefixing keeps user text away from the anchor.")
+
+(defun +ghostel-buffer-name (name)
+  "Return the namespaced ghostel buffer name for session NAME."
+  (format "*%s%s*" +ghostel-buffer-name-prefix name))
+
 (defun +ghostel-session-name (buffer)
-  "Return BUFFER's name without its surrounding asterisks.
+  "Return BUFFER's name without its namespace prefix or surrounding asterisks.
 `generate-new-buffer-name' appends its `<N>' disambiguator *after* the
 closing asterisk (a second `*foo*' becomes `*foo*<2>'), so `<N>' is matched
 explicitly and kept — it is the only thing telling two sessions apart — and
@@ -3099,8 +3115,13 @@ Not `(string-trim NAME \"\\\\*+\" \"\\\\*+\")': passing explicit trim regexps
 *replaces* `string-trim''s default whitespace trimming (so reverting to it
 is not a whitespace fix), and a trailing `\"\\\\*+\"' cannot match a name
 that ends in `>'."
-  (let ((name (buffer-name buffer)))
-    (if (string-match "\\`\\*\\(.*\\)\\*\\(<[0-9]+>\\)?\\'" name)
+  (let* ((name (buffer-name buffer))
+         ;; The prefix is optional so agent buffers, which this feature does
+         ;; not create (`*claude-code[doom]*'), still label correctly.  Built
+         ;; from the constant rather than written out, so the two cannot drift.
+         (re (format "\\`\\*\\(?:%s\\)?\\(.*\\)\\*\\(<[0-9]+>\\)?\\'"
+                     (regexp-quote +ghostel-buffer-name-prefix))))
+    (if (string-match re name)
         (concat (match-string 1 name) (or (match-string 2 name) ""))
       name)))
 
@@ -3280,7 +3301,7 @@ if the core is ever absent."
   ;; `default-directory' the shell moves at will via OSC 7 — instead of the
   ;; buffer the user invoked the command from.
   (let* ((root (+ghostel-current-space))
-         (ghostel-buffer-name (format "*%s*" name))
+         (ghostel-buffer-name (+ghostel-buffer-name name))
          ;; A non-numeric prefix arg is what forces a fresh buffer instead of
          ;; switching to the existing one.
          (buffer (ghostel '(4))))
@@ -3308,6 +3329,16 @@ if the core is ever absent."
       ;; renamer from churning it. The global default is already nil, so this
       ;; is insurance against a later config change, not a fix for today.
       (setq-local ghostel-buffer-name-function nil))
+    ;; Add the session to the current Doom workspace. centaur-tabs builds its
+    ;; tab list from `centaur-tabs-buffer-list-function', which Doom sets to
+    ;; `+tabs-buffer-list' — and that returns `(persp-buffer-list)' whenever
+    ;; persp-mode is live. Nothing adds a `pop-to-buffer'-displayed terminal to
+    ;; the perspective, so without this the session is absent from the tabset
+    ;; entirely and gets NO tab bar at all — not merely a missing tab in other
+    ;; workspaces. Scoped to sessions this command creates; terminals started
+    ;; by plain `ghostel' or `ghostel-project' are not our promise to keep.
+    (when (and (bound-and-true-p persp-mode) (fboundp 'persp-add-buffer))
+      (persp-add-buffer buffer))
     ;; Warm, do not clear: creating a session cannot change any worktree's
     ;; checked-out branch, so there is nothing to invalidate (see
     ;; `+ghostel/refresh-spaces' for that). Warming here means any miss for
@@ -3334,7 +3365,7 @@ if the core is ever absent."
     (user-error "Not in a ghostel session"))
   (when (string-blank-p new-name)
     (user-error "Session name cannot be blank"))
-  (rename-buffer (generate-new-buffer-name (format "*%s*" new-name)))
+  (rename-buffer (generate-new-buffer-name (+ghostel-buffer-name new-name)))
   (setq-local ghostel-buffer-name-function nil))
 
 (defun +ghostel/kill-session ()
@@ -3348,13 +3379,28 @@ if the core is ever absent."
   (mapc #'+ghostel-space-branch (+ghostel-spaces)))
 
 (defun +ghostel/refresh-spaces ()
-  "Re-read every space's branch and re-warm the memo.
+  "Adopt stray sessions, then re-read every space's branch and re-warm the memo.
 The supported answer to \"I ran `git checkout' in a worktree\": nothing
 hooks checkout, and the memo is deliberately not invalidated on session
 lifecycle events (creating or killing a session cannot change a branch).
 Clearing and warming both happen here, in command context, so the `git'
-calls can never land inside redisplay."
+calls can never land inside redisplay.
+
+Also the answer to \"this session has no tab\": see the adoption comment
+below."
   (interactive)
+  ;; Adopt any session the current workspace has not seen. centaur-tabs draws
+  ;; its tab list from `(persp-buffer-list)', so a session created by any path
+  ;; other than `+ghostel/new-session' — plain `ghostel', `ghostel-project',
+  ;; `SPC o G' — is absent from the tabset and shows no tab at all. Agent
+  ;; buffers are skipped deliberately: claude-code-ide kills their
+  ;; `tab-line-format', so adopting them would add them to this workspace's
+  ;; buffer list for no visible gain.
+  (when (and (bound-and-true-p persp-mode) (fboundp 'persp-add-buffer))
+    (dolist (buffer (+ghostel-session-buffers))
+      (unless (or (+ghostel-agent-for-buffer buffer)
+                  (memq buffer (persp-buffer-list)))
+        (persp-add-buffer buffer))))
   (+ghostel-branch-cache-clear)
   (let ((spaces (+ghostel-spaces)))
     (mapc #'+ghostel-space-branch spaces)
