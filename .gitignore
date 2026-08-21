@@ -1,5 +1,7 @@
 # Tangled output of config.org (source of truth is the .org)
 /config.el
+# Pure model tangled from config.org (source of truth is the .org)
+/lisp/+ghostel-core.el
 # Editor/export artifacts
 /config.el.bak
 /config.html

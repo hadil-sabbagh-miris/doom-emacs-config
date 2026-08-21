@@ -2888,3 +2888,82 @@ Doom's env snapshot (=doom sync --env= after exporting it in your shell) for
 #   '(pgmacstbl :inherit fixed-pitch)
 #   '(pgmacs-table-data :inherit fixed-pitch))
 # #+end_src
+
+** GHOSTEL SESSIONS
+Worktree-scoped session management for ghostel, modeled on Ghostty's
+spaces/tabs/agents UI. A *space* is a git worktree root; a *session* is a
+ghostel buffer; an *agent* is a =claude-code-ide= session. Everything is
+derived — nothing is stored — so the tab bar and the pickers cannot disagree.
+
+The pure model tangles to its own file rather than =config.el= because
+=config.el= cannot be loaded under =emacs -Q --batch= (it calls =map!=,
+=after!=, =use-package!=). Keeping the model separate buys a real unit-test
+cycle: =tests/ghostel-core-test.el= loads only this file.
+
+#+begin_src emacs-lisp :tangle lisp/+ghostel-core.el
+;;; +ghostel-core.el --- pure model for ghostel session management -*- lexical-binding: t; -*-
+;; GENERATED from config.org — do not edit.
+(require 'subr-x)
+(require 'seq)
+(require 'cl-lib)
+(require 'project)
+
+;; Declared so this file loads standalone; ghostel's own `defvar-local' wins
+;; when ghostel is loaded, since `defvar' never clobbers an existing binding.
+(defvar ghostel-identity nil)
+
+(defun +ghostel--normalize-root (root)
+  "Return ROOT as a normalized directory path.
+Mirrors `ghostel--normalize-root' so keys compare equal to the ones
+ghostel stamps into `ghostel-identity'.  Remote ROOTs are used as-is:
+TRAMP expansion depends on connection state and would make the key
+unstable."
+  (if (file-remote-p root)
+      (file-name-as-directory root)
+    (abbreviate-file-name (file-name-as-directory (expand-file-name root)))))
+
+(defvar +ghostel--branch-cache (make-hash-table :test #'equal)
+  "Memo of normalized root -> branch name or nil.
+The tab bar calls `+ghostel-space-label' during redisplay, so the `git'
+call must never be on that path.")
+
+(defun +ghostel--branch-read (root)
+  "Shell out for the branch checked out at ROOT.  Return nil when unknown."
+  (when (file-directory-p root)
+    (let ((default-directory root))
+      (with-temp-buffer
+        (when (zerop (process-file "git" nil t nil
+                                   "rev-parse" "--abbrev-ref" "HEAD"))
+          (let ((out (string-trim (buffer-string))))
+            (unless (string-empty-p out) out)))))))
+
+(defun +ghostel-space-branch (root)
+  "Return the branch at ROOT, memoized.  Nil results are cached too."
+  (let* ((key (+ghostel--normalize-root root))
+         (hit (gethash key +ghostel--branch-cache 'miss)))
+    (if (eq hit 'miss)
+        (puthash key (+ghostel--branch-read key) +ghostel--branch-cache)
+      hit)))
+
+(defun +ghostel-branch-cache-clear ()
+  "Drop every memoized branch.  Called on session lifecycle events."
+  (clrhash +ghostel--branch-cache)
+  nil)
+
+(defun +ghostel-space-basename (root)
+  "Return the final directory component of ROOT."
+  (file-name-nondirectory (directory-file-name (+ghostel--normalize-root root))))
+
+(defun +ghostel-space-label (root)
+  "Return \"basename  branch\" for ROOT, or just \"basename\"."
+  (let ((base (+ghostel-space-basename root))
+        (branch (+ghostel-space-branch root)))
+    (if branch (format "%s  %s" base branch) base)))
+
+(defun +ghostel-name-prefill (root)
+  "Default session name for a new session in ROOT."
+  (if root (+ghostel-space-basename root) "shell"))
+
+(provide '+ghostel-core)
+;;; +ghostel-core.el ends here
+#+end_src
