@@ -81,14 +81,27 @@ I set comment-line to 'SPC TAB TAB' which is a rather comfortable keybinding for
 | doom/toggle-line-numbers | /Toggle line numbers/                       | SPC t l     |
 | toggle-truncate-lines    | /Toggle truncate lines/                     | SPC t t     |
 
+*Do not* wrap these in =(:prefix ("t" . "toggle") ...)=. In =map!=, a =:prefix=
+whose description is a string makes =doom--map-def= emit
+=(define-key doom-leader-map "t" (cons "toggle" (make-sparse-keymap)))= — a
+*fresh, empty* keymap — before binding anything into it. That silently throws
+away Doom's =doom-leader-toggle-map= (=SPC t r= read-only, =t f= flycheck, =t b=
+big font, …) and any =SPC t= key an earlier block had defined. Every such block
+resets the prefix again, so only the last one survives. Bind into
+=doom-leader-toggle-map= directly instead; Doom's own =SPC t= → that map stays
+intact.
+
 #+BEGIN_SRC emacs-lisp
 (map! :leader
-      :desc "Comment or uncomment lines"      "TAB TAB" #'comment-line
-      (:prefix ("t" . "toggle")
-       :desc "Toggle line numbers"            "l" #'doom/toggle-line-numbers
-       :desc "Toggle line highlight in frame" "h" #'hl-line-mode
-       :desc "Toggle line highlight globally" "H" #'global-hl-line-mode
-       :desc "Toggle truncate lines"          "t" #'toggle-truncate-lines))
+      :desc "Comment or uncomment lines"      "TAB TAB" #'comment-line)
+
+;; Bind *into* Doom's existing toggle map rather than re-declaring the `SPC t'
+;; prefix — see the note below.
+(map! :map doom-leader-toggle-map
+      :desc "Toggle line numbers"            "l" #'doom/toggle-line-numbers
+      :desc "Toggle line highlight in frame" "h" #'hl-line-mode
+      :desc "Toggle line highlight globally" "H" #'global-hl-line-mode
+      :desc "Toggle truncate lines"          "t" #'toggle-truncate-lines)
 #+END_SRC
 
 
@@ -881,9 +894,8 @@ A minimap sidebar displaying a smaller version of the current buffer on either t
 
 #+begin_src emacs-lisp
 (setq minimap-window-location 'right)
-(map! :leader
-      (:prefix ("t" . "toggle")
-       :desc "Toggle minimap-mode" "m" #'minimap-mode))
+(map! :map doom-leader-toggle-map
+      :desc "Toggle minimap-mode" "m" #'minimap-mode)
 #+end_src
 
 
@@ -899,8 +911,9 @@ Treemacs is a project-tree drawer (enabled in ~init.el~).  ~treemacs-follow-mode
 (after! treemacs
   (setq treemacs-width-is-initially-locked nil)
   (treemacs-follow-mode 1))
+(map! :map doom-leader-toggle-map
+      :desc "Toggle treemacs file viewer" "n" #'+treemacs/toggle)
 (map! :leader
-      :desc "Toggle treemacs file viewer" "t n" #'+treemacs/toggle
       :desc "Show project in treemacs"    "d n" #'treemacs-add-and-display-current-project-exclusively)
 #+END_SRC
 
