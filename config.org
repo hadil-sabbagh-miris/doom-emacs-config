@@ -3088,6 +3088,14 @@ Never mutates AGENTS."
                 (+ghostel-session-name buffer)
               "<dead>"))))
 
+(defun +ghostel-mru-push (buffer list)
+  "Return LIST with BUFFER moved to the front, dead buffers dropped."
+  (cons buffer (delq buffer (seq-filter #'buffer-live-p list))))
+
+(defun +ghostel-mru-previous (list)
+  "Return the second live buffer in LIST, or nil."
+  (cadr (seq-filter #'buffer-live-p list)))
+
 (provide '+ghostel-core)
 ;;; +ghostel-core.el ends here
 #+end_src

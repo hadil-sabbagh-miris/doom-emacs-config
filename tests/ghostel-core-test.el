@@ -258,4 +258,46 @@ SPEC is a plist accepting :identity and :dir."
         (should (string-match-p "aqua.git_develop" line))
         (should (string-match-p "claude-code\\[develop\\]" line))))))
 
+(ert-deftest +ghostel-mru-push/puts-the-buffer-first ()
+  (let ((a (generate-new-buffer " *a*")) (b (generate-new-buffer " *b*")))
+    (unwind-protect
+        (should (equal (list b a) (+ghostel-mru-push b (list a))))
+      (kill-buffer a) (kill-buffer b))))
+
+(ert-deftest +ghostel-mru-push/dedupes-a-revisit ()
+  (let ((a (generate-new-buffer " *a*")) (b (generate-new-buffer " *b*")))
+    (unwind-protect
+        (should (equal (list a b) (+ghostel-mru-push a (list b a))))
+      (kill-buffer a) (kill-buffer b))))
+
+(ert-deftest +ghostel-mru-push/drops-dead-buffers ()
+  (let ((a (generate-new-buffer " *a*"))
+        (b (generate-new-buffer " *b*"))
+        (dead (generate-new-buffer " *dead*")))
+    (kill-buffer dead)
+    (unwind-protect
+        (should (equal (list a b) (+ghostel-mru-push a (list dead b))))
+      (kill-buffer a) (kill-buffer b))))
+
+(ert-deftest +ghostel-mru-previous/returns-the-second-entry ()
+  (let ((a (generate-new-buffer " *a*")) (b (generate-new-buffer " *b*")))
+    (unwind-protect
+        (should (equal b (+ghostel-mru-previous (list a b))))
+      (kill-buffer a) (kill-buffer b))))
+
+(ert-deftest +ghostel-mru-previous/returns-nil-with-only-one-entry ()
+  (let ((a (generate-new-buffer " *a*")))
+    (unwind-protect
+        (should-not (+ghostel-mru-previous (list a)))
+      (kill-buffer a))))
+
+(ert-deftest +ghostel-mru-previous/skips-a-dead-second-entry ()
+  (let ((a (generate-new-buffer " *a*"))
+        (b (generate-new-buffer " *b*"))
+        (dead (generate-new-buffer " *dead*")))
+    (kill-buffer dead)
+    (unwind-protect
+        (should (equal b (+ghostel-mru-previous (list a dead b))))
+      (kill-buffer a) (kill-buffer b))))
+
 (provide 'ghostel-core-test)
