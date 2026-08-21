@@ -2900,6 +2900,18 @@ The pure model tangles to its own file rather than =config.el= because
 =after!=, =use-package!=). Keeping the model separate buys a real unit-test
 cycle: =tests/ghostel-core-test.el= loads only this file.
 
+| COMMAND                     | DESCRIPTION                        | KEYBINDING       |
+|-----------------------------+------------------------------------+------------------|
+| +ghostel/new-session        | /New named session/                | SPC k n          |
+| +ghostel/rename-session     | /Rename current session/           | SPC k R          |
+| +ghostel/kill-session       | /Kill current session/             | SPC k k          |
+| +ghostel/toggle-last-session| /Switch to previous session/       | SPC k SPC        |
+| +ghostel/switch-space       | /Pick a worktree space/            | SPC k s          |
+| +ghostel/switch-session     | /Pick a session in this space/     | SPC k l          |
+| +ghostel/switch-agent       | /Pick an agent, all spaces/        | SPC k a          |
+| centaur-tabs-forward        | /Next session/                     | g <right>        |
+| centaur-tabs-forward-group  | /Next space/                       | g <down>         |
+
 #+begin_src emacs-lisp :tangle lisp/+ghostel-core.el
 ;;; +ghostel-core.el --- pure model for ghostel session management -*- lexical-binding: t; -*-
 ;; GENERATED from config.org — do not edit.
