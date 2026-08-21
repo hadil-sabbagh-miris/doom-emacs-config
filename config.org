@@ -2895,6 +2895,27 @@ spaces/tabs/agents UI. A *space* is a git worktree root; a *session* is a
 ghostel buffer; an *agent* is a =claude-code-ide= session. Everything is
 derived — nothing is stored — so the tab bar and the pickers cannot disagree.
 
+Two honest caveats about that last claim:
+
+- *It holds within one workspace, not across them.* The pickers read the
+  global =buffer-list=; centaur-tabs reads =persp-buffer-list= (Doom's
+  =+tabs-buffer-list=). With more than one workspace the pickers can offer
+  sessions that have no tab in the current perspective, and selecting one
+  pulls it in. That is deliberate — a worktree switcher should be global —
+  but it does mean the two views can differ. The core threads a =BUFFERS=
+  argument through =+ghostel-spaces=, =+ghostel-sessions-in= and friends for
+  exactly this substitution if the narrower behaviour is ever wanted.
+- *The =●= marker is eventually consistent, not derived-on-read.*
+  centaur-tabs invalidates a tab template on save, first change, focus
+  change, window-buffer change, theme change and tab select — nothing
+  invalidates it when an agent's =active-diffs= changes. In practice opening
+  or closing an ediff switches windows and so refreshes the bar, but there is
+  no guarantee the marker appears the instant the diff does.
+
+Branch labels are memoized and never invalidated by session lifecycle events
+(creating or killing a session cannot change a worktree's branch). After a
+=git checkout= in a worktree, =SPC k g= re-reads them.
+
 The pure model tangles to its own file rather than =config.el= because
 =config.el= cannot be loaded under =emacs -Q --batch= (it calls =map!=,
 =after!=, =use-package!=). Keeping the model separate buys a real unit-test
@@ -2909,6 +2930,7 @@ cycle: =tests/ghostel-core-test.el= loads only this file.
 | +ghostel/switch-space       | /Pick a worktree space/            | SPC k s          |
 | +ghostel/switch-session     | /Pick a session in this space/     | SPC k l          |
 | +ghostel/switch-agent       | /Pick an agent, all spaces/        | SPC k a          |
+| +ghostel/refresh-spaces     | /Re-read branches after a checkout/| SPC k g          |
 | centaur-tabs-forward        | /Next session/                     | g <right>        |
 | centaur-tabs-forward-group  | /Next space/                       | g <down>         |
 
@@ -2942,8 +2964,11 @@ call must never be on that path.")
 (defun +ghostel--branch-read (root)
   "Shell out for the branch checked out at ROOT.  Return nil when unknown.
 Runs during tab-bar redisplay via `+ghostel-space-branch', so a missing or
-misbehaving `git' must degrade to nil rather than signal into redisplay."
-  (when (file-directory-p root)
+misbehaving `git' must degrade to nil rather than signal into redisplay.
+Remote ROOTs are skipped outright, and skipped *before* `file-directory-p'
+is asked: `ignore-errors' can swallow a TRAMP error but cannot prevent the
+blocking network round trip, and a stat over TRAMP is itself a round trip."
+  (when (and (not (file-remote-p root)) (file-directory-p root))
     (let ((default-directory root))
       (ignore-errors
         (with-temp-buffer
@@ -3063,8 +3088,21 @@ Never mutates AGENTS."
                                   (or (plist-get a :last-used) 0))))))))
 
 (defun +ghostel-session-name (buffer)
-  "Return BUFFER's name without its surrounding asterisks."
-  (string-trim (buffer-name buffer) "\\*+" "\\*+"))
+  "Return BUFFER's name without its surrounding asterisks.
+`generate-new-buffer-name' appends its `<N>' disambiguator *after* the
+closing asterisk (a second `*foo*' becomes `*foo*<2>'), so `<N>' is matched
+explicitly and kept — it is the only thing telling two sessions apart — and
+only the asterisks are dropped.  Anything that does not look like `*NAME*'
+is returned verbatim.
+
+Not `(string-trim NAME \"\\\\*+\" \"\\\\*+\")': passing explicit trim regexps
+*replaces* `string-trim''s default whitespace trimming (so reverting to it
+is not a whitespace fix), and a trailing `\"\\\\*+\"' cannot match a name
+that ends in `>'."
+  (let ((name (buffer-name buffer)))
+    (if (string-match "\\`\\*\\(.*\\)\\*\\(<[0-9]+>\\)?\\'" name)
+        (concat (match-string 1 name) (or (match-string 2 name) ""))
+      name)))
 
 (defun +ghostel-tab-label (buffer)
   "Return the tab text for BUFFER, marked when its agent is blocked."
@@ -3124,7 +3162,11 @@ fresh empty map — which is the bug that had silently wiped =SPC t=, =SPC w=,
 =SPC b=, =SPC c= and =SPC o=.
 
 #+begin_src emacs-lisp
-(load! "lisp/+ghostel-core")
+;; NOERROR: both tangle artifacts are gitignored, so a partial tangle or a
+;; hand-copied `config.el' can leave this file missing. Without NOERROR that
+;; aborts the rest of `config.el'; with it, the cost is only that the `SPC k'
+;; commands are void.
+(load! "lisp/+ghostel-core" nil t)
 
 ;;; --- Agent adapter -----------------------------------------------------
 ;; The core asks for plists so it never has to know about claude-code-ide's
@@ -3174,15 +3216,18 @@ fresh empty map — which is the bug that had silently wiped =SPC t=, =SPC w=,
 
   ;; Tab text: session name, plus ● when that session's agent is blocked.
   ;;
-  ;; CORRECTION: `centaur-tabs-buffer-tab-label' returns the *tabset* name
-  ;; (not the buffer name) whenever `centaur-tabs--buffer-show-groups' is
-  ;; non-nil — that is exactly what group navigation (`g <down>' / `g <up>',
-  ;; i.e. `centaur-tabs-forward-group'/`backward-group') relies on. If we
-  ;; substituted our own label unconditionally we would silently break that
-  ;; navigation, so only substitute when groups are NOT being shown; in
-  ;; every other case (including non-ghostel buffers) defer to the original
-  ;; function unchanged. Do not "simplify" this back to an unconditional
-  ;; substitution.
+  ;; The `centaur-tabs--buffer-show-groups' guard is NOT about group
+  ;; navigation: `g <down>' / `g <up>' (`centaur-tabs-forward-group' and
+  ;; `-backward-group') work on tabset identity and never read a label. The
+  ;; guard is for the one mode that does — `M-x centaur-tabs-toggle-groups'
+  ;; sets that variable, and while it is non-nil `centaur-tabs-buffer-tabs'
+  ;; swaps in the tabsets-tabset and every label must be a *group* name, not
+  ;; a buffer name. In that mode, and for every non-ghostel buffer, defer to
+  ;; the original function unchanged.
+  ;;
+  ;; The format string is " %s", matching upstream exactly: " %s " would give
+  ;; ghostel tabs one extra trailing column and make them wider than every
+  ;; other tab.
   (defadvice! +ghostel--tab-label-a (fn tab)
     "Use `+ghostel-tab-label' for ghostel buffers, except while centaur-tabs
 is displaying group (tabset) names, where the original label must win."
@@ -3191,7 +3236,7 @@ is displaying group (tabset) names, where the original label must win."
       (if (and (bufferp buffer)
                (eq (buffer-local-value 'major-mode buffer) 'ghostel-mode)
                (not centaur-tabs--buffer-show-groups))
-          (format " %s " (+ghostel-tab-label buffer))
+          (format " %s" (+ghostel-tab-label buffer))
         (funcall fn tab)))))
 
 ;;; --- Session lifecycle -------------------------------------------------
@@ -3199,12 +3244,25 @@ is displaying group (tabset) names, where the original label must win."
   "Ghostel buffers in most-recently-selected order, newest first.")
 
 (defun +ghostel--note-session-h ()
-  "Record the current buffer in `+ghostel--session-mru'.
-Guarded on `+ghostel-mru-push' being defined: this runs on every
-`buffer-list-update-hook' invocation, including ones triggered by `load'
-itself, so if the core failed to load this must degrade to a silent no-op
-rather than error out of the hook (which would abort that very load)."
-  (when (and (derived-mode-p 'ghostel-mode) (fboundp '+ghostel-mru-push))
+  "Record the selected buffer in `+ghostel--session-mru'.
+`buffer-list-update-hook' fires for any buffer merely made *current*, so
+without the window check every `with-current-buffer' over a session that
+creates or buries a buffer would promote that session — observed in
+practice, and it makes `SPC k SPC' non-deterministic. Only a session the
+user is actually looking at counts.
+
+The front-of-list check keeps the steady state allocation-free: this is a
+very hot hook and re-consing the same list on every keystroke is pure
+waste.
+
+The `fboundp' guard is defensive only. It cannot paper over a failed
+`load!' — that already returned (NOERROR) or signalled long before this
+hook is reachable — but it costs nothing and keeps the hook a silent no-op
+if the core is ever absent."
+  (when (and (derived-mode-p 'ghostel-mode)
+             (eq (current-buffer) (window-buffer (selected-window)))
+             (not (eq (car +ghostel--session-mru) (current-buffer)))
+             (fboundp '+ghostel-mru-push))
     (setq +ghostel--session-mru
           (+ghostel-mru-push (current-buffer) +ghostel--session-mru))))
 
@@ -3215,25 +3273,67 @@ rather than error out of the hook (which would abort that very load)."
   (interactive
    (list (read-string "New session name: "
                       (+ghostel-name-prefill (+ghostel-current-space)))))
-  (let* ((ghostel-buffer-name (format "*%s*" name))
+  (when (string-blank-p name)
+    (user-error "Session name cannot be blank"))
+  ;; Resolve the space BEFORE `ghostel' runs. `ghostel' pops to the new
+  ;; terminal, so asking afterwards would answer for *that* buffer — whose
+  ;; `default-directory' the shell moves at will via OSC 7 — instead of the
+  ;; buffer the user invoked the command from.
+  (let* ((root (+ghostel-current-space))
+         (ghostel-buffer-name (format "*%s*" name))
          ;; A non-numeric prefix arg is what forces a fresh buffer instead of
          ;; switching to the existing one.
          (buffer (ghostel '(4))))
     (with-current-buffer buffer
+      ;; Stamp the worktree root into the identity so this session resolves
+      ;; through tier 2 of `+ghostel-space-of' instead of tier 3. Plain
+      ;; `ghostel' stamps only ((kind . term) (name . …) (instance . N)) —
+      ;; only `ghostel-project' stamps `project-root' — so without this every
+      ;; session THIS command creates would be pinned to its
+      ;; `default-directory', and a `cd' inside the terminal (OSC 7 updates
+      ;; `default-directory') would silently move its tab to another space or
+      ;; out of every space. That would defeat worktree grouping for exactly
+      ;; the sessions this feature creates.
+      ;;
+      ;; Accepted side effect: `ghostel--identity-equal' is strict, so
+      ;; ghostel's own instance numbering no longer matches these buffers.
+      ;; That is benign — the fresh-buffer path never consults
+      ;; `ghostel--find-buffer-by-identity', and `generate-new-buffer' still
+      ;; uniquifies the name — and arguably a benefit, since
+      ;; `ghostel-project-next'/`-previous' can now find these sessions. Do
+      ;; not "fix" it by dropping the stamp.
+      (when root
+        (setf (alist-get 'project-root ghostel-identity) root))
       ;; Pin the name: a buffer-local nil stops any title- or directory-derived
       ;; renamer from churning it. The global default is already nil, so this
       ;; is insurance against a later config change, not a fix for today.
       (setq-local ghostel-buffer-name-function nil))
-    (+ghostel-branch-cache-clear)
-    (pop-to-buffer buffer)))
+    ;; Warm, do not clear: creating a session cannot change any worktree's
+    ;; checked-out branch, so there is nothing to invalidate (see
+    ;; `+ghostel/refresh-spaces' for that). Warming here means any miss for
+    ;; the new space is paid inside this command rather than inside the tab
+    ;; bar's next redisplay.
+    (mapc #'+ghostel-space-branch (+ghostel-spaces))
+    ;; No `pop-to-buffer': `ghostel' already displayed the buffer through its
+    ;; own `display-action', and doing it again applies the display action
+    ;; twice.
+    buffer))
 
 (defun +ghostel/rename-session (new-name)
   "Rename the current ghostel session to NEW-NAME."
   (interactive
-   (list (read-string "Rename session to: "
-                      (+ghostel-session-name (current-buffer)))))
+   ;; Validate before prompting: with the guard in the body you typed a whole
+   ;; name and only then learned you were in the wrong buffer.
+   (progn
+     (unless (derived-mode-p 'ghostel-mode)
+       (user-error "Not in a ghostel session"))
+     (list (read-string "Rename session to: "
+                        (+ghostel-session-name (current-buffer))))))
+  ;; Kept for non-interactive callers, which never run the form above.
   (unless (derived-mode-p 'ghostel-mode)
     (user-error "Not in a ghostel session"))
+  (when (string-blank-p new-name)
+    (user-error "Session name cannot be blank"))
   (rename-buffer (generate-new-buffer-name (format "*%s*" new-name)))
   (setq-local ghostel-buffer-name-function nil))
 
@@ -3243,7 +3343,29 @@ rather than error out of the hook (which would abort that very load)."
   (unless (derived-mode-p 'ghostel-mode)
     (user-error "Not in a ghostel session"))
   (kill-buffer (current-buffer))
-  (+ghostel-branch-cache-clear))
+  ;; Warm, do not clear — see `+ghostel/new-session'. Killing a session cannot
+  ;; change any worktree's branch either.
+  (mapc #'+ghostel-space-branch (+ghostel-spaces)))
+
+(defun +ghostel/refresh-spaces ()
+  "Re-read every space's branch and re-warm the memo.
+The supported answer to \"I ran `git checkout' in a worktree\": nothing
+hooks checkout, and the memo is deliberately not invalidated on session
+lifecycle events (creating or killing a session cannot change a branch).
+Clearing and warming both happen here, in command context, so the `git'
+calls can never land inside redisplay."
+  (interactive)
+  (+ghostel-branch-cache-clear)
+  (let ((spaces (+ghostel-spaces)))
+    (mapc #'+ghostel-space-branch spaces)
+    ;; A branch is part of the space *label*, which is the centaur-tabs group
+    ;; name, so the tab bar needs its groups rebuilt and not merely repainted.
+    (when (fboundp 'centaur-tabs-buffer-update-groups)
+      (centaur-tabs-buffer-update-groups))
+    (when (fboundp 'centaur-tabs-display-update)
+      (centaur-tabs-display-update))
+    (message "Ghostel: refreshed %d space%s"
+             (length spaces) (if (= 1 (length spaces)) "" "s"))))
 
 (defun +ghostel/toggle-last-session ()
   "Switch to the previously selected ghostel session.
@@ -3256,7 +3378,10 @@ entry is \"last\"."
                         (+ghostel-mru-previous +ghostel--session-mru)
                       (car (seq-filter #'buffer-live-p +ghostel--session-mru)))))
       (pop-to-buffer target)
-    (+ghostel/switch-session)))
+    ;; Fall back to the space picker, not `+ghostel/switch-session': from a
+    ;; buffer outside every space that command can only say "no sessions in
+    ;; this space", which is useless when sessions are running elsewhere.
+    (+ghostel/switch-space)))
 
 ;;; --- Pickers -----------------------------------------------------------
 (defun +ghostel/switch-space ()
@@ -3277,16 +3402,21 @@ entry is \"last\"."
 (defun +ghostel/switch-session ()
   "Pick a session within the current space."
   (interactive)
-  (let* ((root (+ghostel-current-space))
-         (sessions (and root (+ghostel-sessions-in root))))
-    (unless sessions (user-error "No ghostel sessions in this space"))
-    (ivy-read (format "Session in %s: " (+ghostel-space-label root))
-              (mapcar (lambda (buffer)
-                        (cons (+ghostel-tab-label buffer) buffer))
-                      sessions)
-              :require-match t
-              :caller '+ghostel/switch-session
-              :action (lambda (candidate) (pop-to-buffer (cdr candidate))))))
+  (let ((root (+ghostel-current-space)))
+    ;; Two distinct failures, two distinct messages: no space at all versus a
+    ;; space with nothing running in it.
+    (unless root
+      (user-error "Not in a project or ghostel session; try `SPC k s'"))
+    (let ((sessions (+ghostel-sessions-in root)))
+      (unless sessions
+        (user-error "No ghostel sessions in %s" (+ghostel-space-label root)))
+      (ivy-read (format "Session in %s: " (+ghostel-space-label root))
+                (mapcar (lambda (buffer)
+                          (cons (+ghostel-tab-label buffer) buffer))
+                        sessions)
+                :require-match t
+                :caller '+ghostel/switch-session
+                :action (lambda (candidate) (pop-to-buffer (cdr candidate)))))))
 
 (defun +ghostel/switch-agent ()
   "Pick an agent across every space, blocked ones first."
@@ -3321,5 +3451,6 @@ entry is \"last\"."
       :desc "Last session"         "SPC" #'+ghostel/toggle-last-session
       :desc "Spaces"               "s"   #'+ghostel/switch-space
       :desc "Sessions in space"    "l"   #'+ghostel/switch-session
-      :desc "Agents (all spaces)"  "a"   #'+ghostel/switch-agent)
+      :desc "Agents (all spaces)"  "a"   #'+ghostel/switch-agent
+      :desc "Refresh spaces"       "g"   #'+ghostel/refresh-spaces)
 #+end_src

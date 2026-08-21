@@ -67,6 +67,18 @@
              (lambda (&rest _) (error "no git"))))
     (should-not (+ghostel--branch-read "/tmp"))))
 
+(ert-deftest +ghostel-branch-read/never-spawns-for-a-remote-root ()
+  "A remote root must not reach `process-file'.
+`ignore-errors' would swallow a TRAMP failure but cannot prevent the
+blocking round trip, so the assertion is on the spawn, not the result:
+the stub records the call (and signals, in case the flag is ever the
+thing that regresses)."
+  (let ((spawned nil))
+    (cl-letf (((symbol-function 'process-file)
+               (lambda (&rest _) (setq spawned t) (error "spawned"))))
+      (should-not (+ghostel--branch-read "/ssh:host:/tmp/"))
+      (should-not spawned))))
+
 (defmacro +ghostel-test--with-session (spec &rest body)
   "Run BODY with a temp ghostel buffer bound to `buf'.
 SPEC is a plist accepting :identity and :dir."
@@ -205,6 +217,19 @@ SPEC is a plist accepting :identity and :dir."
   (+ghostel-test--with-session '(:identity nil)
     (rename-buffer "services" t)
     (should (equal "services" (+ghostel-session-name buf)))))
+
+(ert-deftest +ghostel-session-name/keeps-the-uniquifying-suffix ()
+  "`generate-new-buffer-name' produces `*services*<2>' for a duplicate name.
+The `<2>' is the only thing distinguishing the two tabs, so it stays; only
+the asterisks go."
+  (+ghostel-test--with-session '(:identity nil)
+    (rename-buffer "*services*<2>" t)
+    (should (equal "services<2>" (+ghostel-session-name buf)))))
+
+(ert-deftest +ghostel-session-name/returns-an-unmatched-name-verbatim ()
+  (+ghostel-test--with-session '(:identity nil)
+    (rename-buffer "*half-open" t)
+    (should (equal "*half-open" (+ghostel-session-name buf)))))
 
 (ert-deftest +ghostel-tab-label/marks-a-blocked-agent ()
   (+ghostel-test--with-session '(:identity nil)
