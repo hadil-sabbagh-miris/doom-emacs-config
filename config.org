@@ -2928,14 +2928,17 @@ The tab bar calls `+ghostel-space-label' during redisplay, so the `git'
 call must never be on that path.")
 
 (defun +ghostel--branch-read (root)
-  "Shell out for the branch checked out at ROOT.  Return nil when unknown."
+  "Shell out for the branch checked out at ROOT.  Return nil when unknown.
+Runs during tab-bar redisplay via `+ghostel-space-branch', so a missing or
+misbehaving `git' must degrade to nil rather than signal into redisplay."
   (when (file-directory-p root)
     (let ((default-directory root))
-      (with-temp-buffer
-        (when (zerop (process-file "git" nil t nil
-                                   "rev-parse" "--abbrev-ref" "HEAD"))
-          (let ((out (string-trim (buffer-string))))
-            (unless (string-empty-p out) out)))))))
+      (ignore-errors
+        (with-temp-buffer
+          (when (zerop (process-file "git" nil t nil
+                                     "rev-parse" "--abbrev-ref" "HEAD"))
+            (let ((out (string-trim (buffer-string))))
+              (unless (string-empty-p out) out))))))))
 
 (defun +ghostel-space-branch (root)
   "Return the branch at ROOT, memoized.  Nil results are cached too."

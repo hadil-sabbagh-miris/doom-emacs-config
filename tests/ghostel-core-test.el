@@ -62,4 +62,9 @@
 (ert-deftest +ghostel-name-prefill/falls-back-to-shell ()
   (should (equal "shell" (+ghostel-name-prefill nil))))
 
+(ert-deftest +ghostel-branch-read/degrades-to-nil-when-git-signals ()
+  (cl-letf (((symbol-function 'process-file)
+             (lambda (&rest _) (error "no git"))))
+    (should-not (+ghostel--branch-read "/tmp"))))
+
 (provide 'ghostel-core-test)
