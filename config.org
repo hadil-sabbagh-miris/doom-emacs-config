@@ -3099,3 +3099,200 @@ Never mutates AGENTS."
 (provide '+ghostel-core)
 ;;; +ghostel-core.el ends here
 #+end_src
+
+The wiring below is the only part that touches Doom, ghostel, centaur-tabs and
+ivy, so it tangles to =config.el= as usual. It supplies the agent adapter the
+core asks for, wraps centaur-tabs' grouping function rather than replacing it
+(so no other buffer's grouping changes), and binds =SPC k=.
+
+The keybindings go into a *named* prefix map. Writing
+=(:prefix ("k" . "ghostel") ...)= would make =doom--map-def= emit
+=(define-key doom-leader-map "k" (cons "ghostel" (make-sparse-keymap)))= — a
+fresh empty map — which is the bug that had silently wiped =SPC t=, =SPC w=,
+=SPC b=, =SPC c= and =SPC o=.
+
+#+begin_src emacs-lisp
+(load! "lisp/+ghostel-core")
+
+;;; --- Agent adapter -----------------------------------------------------
+;; The core asks for plists so it never has to know about claude-code-ide's
+;; struct. `active-diffs' non-empty is the exact "blocked on your review"
+;; signal; `last-used' is the exact recency. There is no busy/idle slot and
+;; this deliberately does not invent one.
+(defun +ghostel-claude-agents ()
+  "Return `claude-code-ide' sessions as `+ghostel-core' agent plists."
+  (when (boundp 'claude-code-ide-mcp--sessions)
+    (let (agents)
+      (maphash
+       (lambda (_id session)
+         (when (and (fboundp 'claude-code-ide-mcp-session-buffer)
+                    (buffer-live-p (claude-code-ide-mcp-session-buffer session)))
+           (push (list :buffer (claude-code-ide-mcp-session-buffer session)
+                       :root (claude-code-ide-mcp-session-project-dir session)
+                       :blocked (claude-code-ide-mcp-session-active-diffs session)
+                       :last-used (claude-code-ide-mcp-session-last-used session))
+                 agents)))
+       claude-code-ide-mcp--sessions)
+      agents)))
+
+(setq +ghostel-agent-lookup-function #'+ghostel-claude-agents)
+
+(defun +ghostel-current-space ()
+  "Return the space of the current buffer, or of the current project."
+  (or (+ghostel-space-of (current-buffer))
+      (when-let* ((project (project-current nil)))
+        (+ghostel--normalize-root (project-root project)))))
+
+;;; --- centaur-tabs integration -----------------------------------------
+(after! centaur-tabs
+  (defun +ghostel-tabs-buffer-groups ()
+    "Group ghostel buffers by space; delegate everything else upstream."
+    (if (derived-mode-p 'ghostel-mode)
+        (list (if-let* ((root (+ghostel-space-of (current-buffer))))
+                  (+ghostel-space-label root)
+                "Ghostel"))
+      (centaur-tabs-buffer-groups)))
+
+  (setq centaur-tabs-buffer-groups-function #'+ghostel-tabs-buffer-groups)
+
+  ;; Tab text: session name, plus ● when that session's agent is blocked.
+  ;;
+  ;; CORRECTION: `centaur-tabs-buffer-tab-label' returns the *tabset* name
+  ;; (not the buffer name) whenever `centaur-tabs--buffer-show-groups' is
+  ;; non-nil — that is exactly what group navigation (`g <down>' / `g <up>',
+  ;; i.e. `centaur-tabs-forward-group'/`backward-group') relies on. If we
+  ;; substituted our own label unconditionally we would silently break that
+  ;; navigation, so only substitute when groups are NOT being shown; in
+  ;; every other case (including non-ghostel buffers) defer to the original
+  ;; function unchanged. Do not "simplify" this back to an unconditional
+  ;; substitution.
+  (defadvice! +ghostel--tab-label-a (fn tab)
+    "Use `+ghostel-tab-label' for ghostel buffers, except while centaur-tabs
+is displaying group (tabset) names, where the original label must win."
+    :around #'centaur-tabs-buffer-tab-label
+    (let ((buffer (car tab)))
+      (if (and (bufferp buffer)
+               (eq (buffer-local-value 'major-mode buffer) 'ghostel-mode)
+               (not centaur-tabs--buffer-show-groups))
+          (format " %s " (+ghostel-tab-label buffer))
+        (funcall fn tab)))))
+
+;;; --- Session lifecycle -------------------------------------------------
+(defvar +ghostel--session-mru nil
+  "Ghostel buffers in most-recently-selected order, newest first.")
+
+(defun +ghostel--note-session-h ()
+  "Record the current buffer in `+ghostel--session-mru'."
+  (when (derived-mode-p 'ghostel-mode)
+    (setq +ghostel--session-mru
+          (+ghostel-mru-push (current-buffer) +ghostel--session-mru))))
+
+(add-hook 'buffer-list-update-hook #'+ghostel--note-session-h)
+
+(defun +ghostel/new-session (name)
+  "Create a NEW ghostel session called NAME, even if one already exists."
+  (interactive
+   (list (read-string "New session name: "
+                      (+ghostel-name-prefill (+ghostel-current-space)))))
+  (let* ((ghostel-buffer-name (format "*%s*" name))
+         ;; A non-numeric prefix arg is what forces a fresh buffer instead of
+         ;; switching to the existing one.
+         (buffer (ghostel '(4))))
+    (with-current-buffer buffer
+      ;; Pin the name: a buffer-local nil stops any title- or directory-derived
+      ;; renamer from churning it. The global default is already nil, so this
+      ;; is insurance against a later config change, not a fix for today.
+      (setq-local ghostel-buffer-name-function nil))
+    (+ghostel-branch-cache-clear)
+    (pop-to-buffer buffer)))
+
+(defun +ghostel/rename-session (new-name)
+  "Rename the current ghostel session to NEW-NAME."
+  (interactive
+   (list (read-string "Rename session to: "
+                      (+ghostel-session-name (current-buffer)))))
+  (unless (derived-mode-p 'ghostel-mode)
+    (user-error "Not in a ghostel session"))
+  (rename-buffer (generate-new-buffer-name (format "*%s*" new-name)))
+  (setq-local ghostel-buffer-name-function nil))
+
+(defun +ghostel/kill-session ()
+  "Kill the current ghostel session; ghostel reaps the process."
+  (interactive)
+  (unless (derived-mode-p 'ghostel-mode)
+    (user-error "Not in a ghostel session"))
+  (kill-buffer (current-buffer))
+  (+ghostel-branch-cache-clear))
+
+(defun +ghostel/toggle-last-session ()
+  "Switch to the previously selected ghostel session."
+  (interactive)
+  (if-let* ((previous (+ghostel-mru-previous +ghostel--session-mru)))
+      (pop-to-buffer previous)
+    (+ghostel/switch-session)))
+
+;;; --- Pickers -----------------------------------------------------------
+(defun +ghostel/switch-space ()
+  "Pick a space and switch to one of its sessions."
+  (interactive)
+  (let ((spaces (+ghostel-spaces)))
+    (unless spaces (user-error "No ghostel sessions"))
+    (ivy-read "Space: "
+              (mapcar (lambda (root)
+                        (cons (+ghostel-space-candidate root) root))
+                      spaces)
+              :require-match t
+              :caller '+ghostel/switch-space
+              :action (lambda (candidate)
+                        (when-let* ((buffer (car (+ghostel-sessions-in (cdr candidate)))))
+                          (pop-to-buffer buffer))))))
+
+(defun +ghostel/switch-session ()
+  "Pick a session within the current space."
+  (interactive)
+  (let* ((root (+ghostel-current-space))
+         (sessions (and root (+ghostel-sessions-in root))))
+    (unless sessions (user-error "No ghostel sessions in this space"))
+    (ivy-read (format "Session in %s: " (+ghostel-space-label root))
+              (mapcar (lambda (buffer)
+                        (cons (+ghostel-tab-label buffer) buffer))
+                      sessions)
+              :require-match t
+              :caller '+ghostel/switch-session
+              :action (lambda (candidate) (pop-to-buffer (cdr candidate))))))
+
+(defun +ghostel/switch-agent ()
+  "Pick an agent across every space, blocked ones first."
+  (interactive)
+  (let ((agents (+ghostel-agents-sorted)))
+    (unless agents (user-error "No claude-code-ide agents running"))
+    (ivy-read "Agent: "
+              (mapcar (lambda (agent)
+                        (cons (+ghostel-agent-candidate agent)
+                              (plist-get agent :buffer)))
+                      agents)
+              :require-match t
+              :caller '+ghostel/switch-agent
+              :action (lambda (candidate)
+                        (when (buffer-live-p (cdr candidate))
+                          (pop-to-buffer (cdr candidate)))))))
+
+;;; --- Keybindings -------------------------------------------------------
+(defvar +ghostel-leader-map (make-sparse-keymap)
+  "Prefix map for ghostel session management, bound to `SPC k'.")
+
+;; `:desc' already wraps the definition as (DESC . DEF), so pass the map
+;; itself — writing (cons "ghostel" +ghostel-leader-map) here would nest the
+;; description twice and produce an unusable binding. The resulting binding is
+;; the keymap *object*, not the symbol, so `define-key' can descend into it.
+(map! :leader :desc "ghostel" "k" +ghostel-leader-map)
+
+(map! :map +ghostel-leader-map
+      :desc "New session"          "n"   #'+ghostel/new-session
+      :desc "Rename session"       "R"   #'+ghostel/rename-session
+      :desc "Kill session"         "k"   #'+ghostel/kill-session
+      :desc "Last session"         "SPC" #'+ghostel/toggle-last-session
+      :desc "Spaces"               "s"   #'+ghostel/switch-space
+      :desc "Sessions in space"    "l"   #'+ghostel/switch-session
+      :desc "Agents (all spaces)"  "a"   #'+ghostel/switch-agent)
+#+end_src
