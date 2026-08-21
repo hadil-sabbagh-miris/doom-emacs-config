@@ -150,10 +150,14 @@ I set splits to default to opening on the right using 'prefer-horizontal-split'.
 Winner mode has been included with GNU Emacs since version 20.  This is a global minor mode and, when activated, it allows you to “undo” (and “redo”) changes in the window configuration with the key commands 'SCP w <left>' and 'SPC w <right>'.
 
 #+BEGIN_SRC emacs-lisp
-(map! :leader
-      (:prefix ("w" . "window")
-       :desc "Winner redo" "<right>" #'winner-redo
-       :desc "Winner undo" "<left>"  #'winner-undo))
+;; Bind into `evil-window-map' — the map Doom binds `SPC w' to — rather than
+;; re-declaring the prefix. A `map!' `:prefix' carrying a string description
+;; replaces `SPC w' with a fresh empty keymap, which threw away all ~41 of
+;; Doom's window bindings and left only these two. See the note under LINE
+;; SETTINGS for the mechanism.
+(map! :map evil-window-map
+      :desc "Winner redo" "<right>" #'winner-redo
+      :desc "Winner undo" "<left>"  #'winner-undo)
 #+END_SRC
 
 
@@ -734,12 +738,13 @@ Bookmarks are somewhat like registers in that they record positions you can jump
 #+BEGIN_SRC emacs-lisp
 (setq bookmark-default-file "~/.config/doom/bookmarks")
 
-(map! :leader
-      (:prefix ("b". "buffer")
-       :desc "List bookmarks"                          "L" #'list-bookmarks
-       :desc "Set bookmark"                            "m" #'bookmark-set
-       :desc "Delete bookmark"                         "M" #'bookmark-delete
-       :desc "Save current bookmarks to bookmark file" "w" #'bookmark-save))
+;; Into `doom-leader-buffer-map', not a re-declared `SPC b' prefix, which
+;; would discard Doom's 29 buffer bindings and leave only these four.
+(map! :map doom-leader-buffer-map
+      :desc "List bookmarks"                          "L" #'list-bookmarks
+      :desc "Set bookmark"                            "m" #'bookmark-set
+      :desc "Delete bookmark"                         "M" #'bookmark-delete
+      :desc "Save current bookmarks to bookmark file" "w" #'bookmark-save)
 #+END_SRC
 
 *** Buffers
@@ -1089,13 +1094,13 @@ Pin both faces to terminal parents to break the loop.
   (setq eglot-ignored-server-capabilities '(:documentFormattingProvider
                                             :documentOnTypeFormattingProvider))
 
-  ;; Optional: keybindings
-  (map! :leader
-        (:prefix ("c" . "code")
-         :desc "Find definitions" "d" #'xref-find-definitions
-         :desc "Find references"  "r" #'xref-find-references
-         :desc "Rename symbol"    "R" #'eglot-rename
-         :desc "Format buffer"    "f" #'eglot-format)))
+  ;; Into `doom-leader-code-map', not a re-declared `SPC c' prefix, which
+  ;; would discard Doom's 18 code bindings and leave only these four.
+  (map! :map doom-leader-code-map
+        :desc "Find definitions" "d" #'xref-find-definitions
+        :desc "Find references"  "r" #'xref-find-references
+        :desc "Rename symbol"    "R" #'eglot-rename
+        :desc "Format buffer"    "f" #'eglot-format))
 #+end_src
 
 ** XREF
@@ -1326,8 +1331,15 @@ not used here.
                 :cwd (expand-file-name cwd)
                 :program (expand-file-name cwd)))))
 
+;; `SPC d' is shared by debug (here), dired and treemacs, so no block may
+;; declare it with a string description: `map!' would replace the whole prefix
+;; with a fresh keymap and discard the other two. Every `SPC d' block uses a
+;; bare `:prefix "d"', and the which-key label is set once, order-independently.
+(when (fboundp 'which-key-add-key-based-replacements)
+  (which-key-add-key-based-replacements "SPC d" "debug/dired"))
+
 (map! :leader
-      (:prefix ("d" . "debug")
+      (:prefix "d"
        :desc "Go DAPE custom launch" "g c" #'my/dape-go-interactive-launch))
 
 (after! dape
@@ -2271,7 +2283,8 @@ Dired is the file manager within Emacs.  Below, I setup keybindings for image pr
 
 #+begin_src emacs-lisp
 (map! :leader
-      (:prefix ("d" . "dired")
+      ;; Bare prefix — `SPC d' is shared; see the note in the DAPE block.
+      (:prefix "d"
        :desc "Open dired" "d" #'dired
        :desc "Dired jump to current" "j" #'dired-jump)
       (:after dired
@@ -2414,8 +2427,11 @@ ERC is a built-in Emacs IRC client.
 | erc-tls | /Launch ERC using more secure TLS connection/ | SPC e E    |
 
 #+begin_src emacs-lisp
+;; Bare `:prefix "e"', not `("e" . "…")': a string description makes `map!'
+;; replace `SPC e' with a fresh keymap, which discarded the eval bindings
+;; declared earlier under EVALUATE. The label is set once, there.
 (map! :leader
-      (:prefix ("e". "evaluate/ERC/EWW")
+      (:prefix "e"
        :desc "Launch ERC with TLS connection" "E" #'erc-tls))
 
 (setq erc-prompt (lambda () (concat "[" (buffer-name) "]"))
@@ -2543,7 +2559,8 @@ EWW is the Emacs Web Wowser, the builtin browser in Emacs.  Below I set urls to 
 (map! :leader
       :desc "Search web for text between BEG/END"
       "s w" #'eww-search-words
-      (:prefix ("e" . "evaluate/ERC/EWW")
+      ;; Bare prefix — see the note in the ERC block above.
+      (:prefix "e"
        :desc "Eww web browser" "w" #'eww
        :desc "Eww reload page" "R" #'eww-reload))
 #+END_SRC
@@ -2706,10 +2723,11 @@ elsewhere, wrap the ~alert~ calls in ~(unless (frame-focus-state) ...)~.
 (use-package! ghostel
   :defer t
   :init
-  (map! :leader
-        (:prefix ("o" . "open")
-         :desc "Ghostel"             "g" #'ghostel
-         :desc "New ghostel session" "G" (cmd! (ghostel t)))))
+  ;; Into `doom-leader-open-map', not a re-declared `SPC o' prefix, which
+  ;; would discard Doom's 21 open bindings and leave only these two.
+  (map! :map doom-leader-open-map
+        :desc "Ghostel"             "g" #'ghostel
+        :desc "New ghostel session" "G" (cmd! (ghostel t))))
 
 #+END_SRC
 
