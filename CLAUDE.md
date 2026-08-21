@@ -6,7 +6,7 @@ This is a **Doom Emacs private configuration** directory (`~/.config/doom`), on 
 
 ## Editing model: config.org is the source of truth
 
-The `literate` Doom module (see `init.el` `:config`) plus `org-auto-tangle` means **`config.org` is tangled to `config.el`**. Never edit `config.el`, `config.el.bak`, or `config.html` — they are generated/backup/export artifacts and will be overwritten.
+The `literate` Doom module (see `init.el` `:config`) plus `org-auto-tangle` means **`config.org` is tangled to `config.el`**. Never edit `config.el`, `config.el.bak`, `config.html`, or `lisp/+ghostel-core.el` — they are generated/backup/export artifacts and will be overwritten. (`lisp/+ghostel-core.el` is tangled from the `** GHOSTEL SESSIONS` block and, like `config.el`, is gitignored, so nothing else in the tree signals that it is generated.)
 
 - Edit configuration in `config.org`. `org-auto-tangle-default` is `t`, so saving the buffer regenerates `config.el`; `doom sync` also tangles it.
 - Structure: five top-level `*` groups — **CORE & DEFAULTS**, **UI & APPEARANCE**, **CODING / LSP**, **ORG**, **APPS & TOOLS** — each with per-topic `**` subsections (e.g. `** EGLOT`) containing `#+begin_src emacs-lisp` blocks. Add new config as a `**` under the fitting group, not a new top-level `*`.
@@ -32,7 +32,16 @@ doom build       # byte-compile packages
 
 Inside Emacs: `SPC h r r` (`doom/reload`) reloads config without restarting; module changes still need a full `doom sync` + restart.
 
-There is no test suite. Validate changes by tangling, `doom sync` if modules/packages changed, then reloading or restarting Emacs and confirming no errors in `*Messages*` / `doom doctor`.
+## Tests
+
+`tests/ghostel-core-test.el` is an ERT suite over the pure model tangled to `lisp/+ghostel-core.el`. Tangle first, then run it — the test file loads the *tangled* artifact, so an untangled edit to `config.org` is invisible to it:
+
+```sh
+emacs -Q --batch --eval '(progn (require (quote ob-tangle)) (org-babel-tangle-file "config.org"))'
+emacs -Q --batch -l lisp/+ghostel-core.el -l tests/ghostel-core-test.el -f ert-run-tests-batch-and-exit
+```
+
+That is the only automated suite. `config.el` itself cannot be loaded under `emacs -Q --batch` (it calls `map!`, `after!`, `use-package!`), which is exactly why the pure model tangles to its own file. For everything else, validate by tangling, `doom sync` if modules/packages changed, then reloading or restarting Emacs and confirming no errors in `*Messages*` / `doom doctor`.
 
 ## Notable choices (context before you change things)
 
