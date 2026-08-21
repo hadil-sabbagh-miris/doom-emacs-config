@@ -2967,6 +2967,62 @@ misbehaving `git' must degrade to nil rather than signal into redisplay."
   "Default session name for a new session in ROOT."
   (if root (+ghostel-space-basename root) "shell"))
 
+(defvar +ghostel-agent-lookup-function nil
+  "Function of no arguments returning the list of live agents, or nil.
+Each element is a plist: (:buffer BUFFER :root ROOT :blocked BOOL
+:last-used TIME).  Injected so this file need not require
+`claude-code-ide'; tests bind it to a stub.")
+
+(defun +ghostel-agents ()
+  "Return the list of agent plists, or nil when no lookup is installed."
+  (and (functionp +ghostel-agent-lookup-function)
+       (funcall +ghostel-agent-lookup-function)))
+
+(defun +ghostel-agent-for-buffer (buffer)
+  "Return the agent plist whose :buffer is BUFFER, or nil."
+  (seq-find (lambda (agent) (eq (plist-get agent :buffer) buffer))
+            (+ghostel-agents)))
+
+(defun +ghostel--project-root (dir)
+  "Return the project root containing DIR, or nil."
+  (when-let* ((project (project-current nil dir)))
+    (project-root project)))
+
+(defun +ghostel-space-of (buffer)
+  "Return BUFFER's space: a normalized worktree root, or nil.
+Resolution is ordered deliberately.  An agent's `project-dir' is
+authoritative; `ghostel-identity''s `project-root' is stable against
+`cd'; `default-directory' is the last resort for a bare terminal
+started outside any project."
+  (when (buffer-live-p buffer)
+    (let* ((agent (+ghostel-agent-for-buffer buffer))
+           (agent-root (plist-get agent :root))
+           (identity-root
+            (alist-get 'project-root (buffer-local-value 'ghostel-identity buffer)))
+           (dir-root
+            (unless (or agent-root identity-root)
+              (+ghostel--project-root
+               (buffer-local-value 'default-directory buffer))))
+           (root (or agent-root identity-root dir-root)))
+      (and root (+ghostel--normalize-root root)))))
+
+(defun +ghostel-session-buffers (&optional buffers)
+  "Return the ghostel buffers among BUFFERS, defaulting to `buffer-list'."
+  (seq-filter (lambda (buffer)
+                (eq (buffer-local-value 'major-mode buffer) 'ghostel-mode))
+              (or buffers (buffer-list))))
+
+(defun +ghostel-spaces (&optional buffers)
+  "Return the distinct spaces that currently hold at least one session."
+  (delete-dups
+   (delq nil (mapcar #'+ghostel-space-of (+ghostel-session-buffers buffers)))))
+
+(defun +ghostel-sessions-in (root &optional buffers)
+  "Return the session buffers whose space is ROOT."
+  (let ((key (+ghostel--normalize-root root)))
+    (seq-filter (lambda (buffer) (equal key (+ghostel-space-of buffer)))
+                (+ghostel-session-buffers buffers))))
+
 (provide '+ghostel-core)
 ;;; +ghostel-core.el ends here
 #+end_src
