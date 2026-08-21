@@ -155,4 +155,107 @@ SPEC is a plist accepting :identity and :dir."
           (should (equal (list b) (+ghostel-sessions-in "/tmp/two" (list a b)))))
       (kill-buffer a) (kill-buffer b))))
 
+(defun +ghostel-test--agent (buffer root blocked last-used)
+  (list :buffer buffer :root root :blocked blocked :last-used last-used))
+
+(ert-deftest +ghostel-agent-blocked-p/normalizes-to-a-boolean ()
+  (should (eq t (+ghostel-agent-blocked-p
+                 (+ghostel-test--agent nil "/tmp/x" '(diff) 0))))
+  (should (eq nil (+ghostel-agent-blocked-p
+                   (+ghostel-test--agent nil "/tmp/x" nil 0)))))
+
+(ert-deftest +ghostel-agents-in/matches-on-normalized-root ()
+  (let ((+ghostel-agent-lookup-function
+         (lambda () (list (+ghostel-test--agent nil "/tmp/one" nil 0)
+                          (+ghostel-test--agent nil "/tmp/two" nil 0)))))
+    (should (= 1 (length (+ghostel-agents-in "/tmp/one/"))))
+    (should (equal "/tmp/one"
+                   (plist-get (car (+ghostel-agents-in "/tmp/one")) :root)))))
+
+(ert-deftest +ghostel-agents-sorted/puts-blocked-agents-first ()
+  (let* ((idle (+ghostel-test--agent nil "/tmp/a" nil 100))
+         (blocked (+ghostel-test--agent nil "/tmp/b" '(diff) 1))
+         (sorted (+ghostel-agents-sorted (list idle blocked))))
+    (should (equal blocked (car sorted)))))
+
+(ert-deftest +ghostel-agents-sorted/then-orders-by-recency ()
+  (let* ((old (+ghostel-test--agent nil "/tmp/a" nil 10))
+         (new (+ghostel-test--agent nil "/tmp/b" nil 900))
+         (sorted (+ghostel-agents-sorted (list old new))))
+    (should (equal new (car sorted)))))
+
+(ert-deftest +ghostel-agents-sorted/does-not-mutate-its-argument ()
+  (let* ((a (+ghostel-test--agent nil "/tmp/a" nil 1))
+         (b (+ghostel-test--agent nil "/tmp/b" nil 2))
+         (input (list a b)))
+    (+ghostel-agents-sorted input)
+    (should (equal (list a b) input))))
+
+(ert-deftest +ghostel-agents-sorted/tolerates-a-missing-timestamp ()
+  (let* ((none (+ghostel-test--agent nil "/tmp/a" nil nil))
+         (some (+ghostel-test--agent nil "/tmp/b" nil 5)))
+    (should (equal some (car (+ghostel-agents-sorted (list none some)))))))
+
+(ert-deftest +ghostel-session-name/strips-surrounding-asterisks ()
+  (+ghostel-test--with-session '(:identity nil)
+    (rename-buffer "*services*" t)
+    (should (equal "services" (+ghostel-session-name buf)))))
+
+(ert-deftest +ghostel-session-name/leaves-a-plain-name-alone ()
+  (+ghostel-test--with-session '(:identity nil)
+    (rename-buffer "services" t)
+    (should (equal "services" (+ghostel-session-name buf)))))
+
+(ert-deftest +ghostel-tab-label/marks-a-blocked-agent ()
+  (+ghostel-test--with-session '(:identity nil)
+    (rename-buffer "*prod*" t)
+    (let ((+ghostel-agent-lookup-function
+           (lambda () (list (+ghostel-test--agent buf "/tmp/x" '(diff) 0)))))
+      (should (equal (concat "prod " +ghostel-blocked-marker)
+                     (+ghostel-tab-label buf))))))
+
+(ert-deftest +ghostel-tab-label/leaves-an-unblocked-session-bare ()
+  (+ghostel-test--with-session '(:identity nil)
+    (rename-buffer "*prod*" t)
+    (let ((+ghostel-agent-lookup-function nil))
+      (should (equal "prod" (+ghostel-tab-label buf))))))
+
+(ert-deftest +ghostel-space-candidate/counts-sessions-and-agents ()
+  (+ghostel-test--with-session
+      (list :identity (list (cons 'project-root
+                                  (+ghostel--normalize-root "/tmp/aqua.git_develop"))))
+    (let ((+ghostel-agent-lookup-function
+           (lambda () (list (+ghostel-test--agent buf "/tmp/aqua.git_develop"
+                                                  '(diff) 0))))
+          (+ghostel--branch-cache (make-hash-table :test #'equal)))
+      (puthash (+ghostel--normalize-root "/tmp/aqua.git_develop") "develop"
+               +ghostel--branch-cache)
+      (let ((line (+ghostel-space-candidate "/tmp/aqua.git_develop" (list buf))))
+        (should (string-prefix-p +ghostel-blocked-marker line))
+        (should (string-match-p "aqua.git_develop  develop" line))
+        (should (string-match-p "1 session" line))
+        (should (string-match-p "1 agent" line))))))
+
+(ert-deftest +ghostel-space-candidate/omits-the-agent-clause-when-there-are-none ()
+  (+ghostel-test--with-session
+      (list :identity (list (cons 'project-root
+                                  (+ghostel--normalize-root "/tmp/plain"))))
+    (let ((+ghostel-agent-lookup-function nil)
+          (+ghostel--branch-cache (make-hash-table :test #'equal)))
+      (puthash (+ghostel--normalize-root "/tmp/plain") nil +ghostel--branch-cache)
+      (let ((line (+ghostel-space-candidate "/tmp/plain" (list buf))))
+        (should-not (string-match-p "agent" line))
+        (should (string-match-p "1 session" line))))))
+
+(ert-deftest +ghostel-agent-candidate/shows-space-and-buffer ()
+  (+ghostel-test--with-session '(:identity nil)
+    (rename-buffer "*claude-code[develop]*" t)
+    (let ((+ghostel--branch-cache (make-hash-table :test #'equal)))
+      (puthash (+ghostel--normalize-root "/tmp/aqua.git_develop") "develop"
+               +ghostel--branch-cache)
+      (let ((line (+ghostel-agent-candidate
+                   (+ghostel-test--agent buf "/tmp/aqua.git_develop" nil 0))))
+        (should (string-match-p "aqua.git_develop" line))
+        (should (string-match-p "claude-code\\[develop\\]" line))))))
+
 (provide 'ghostel-core-test)

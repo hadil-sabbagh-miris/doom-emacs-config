@@ -3023,6 +3023,71 @@ started outside any project."
     (seq-filter (lambda (buffer) (equal key (+ghostel-space-of buffer)))
                 (+ghostel-session-buffers buffers))))
 
+(defconst +ghostel-blocked-marker "●"
+  "Shown on a session whose agent has an open diff awaiting review.")
+
+(defun +ghostel-agent-blocked-p (agent)
+  "Return t when AGENT has an open diff waiting on the user."
+  (and (plist-get agent :blocked) t))
+
+(defun +ghostel-agents-in (root)
+  "Return the agents whose space is ROOT."
+  (let ((key (+ghostel--normalize-root root)))
+    (seq-filter (lambda (agent)
+                  (when-let* ((agent-root (plist-get agent :root)))
+                    (equal key (+ghostel--normalize-root agent-root))))
+                (+ghostel-agents))))
+
+(defun +ghostel-agents-sorted (&optional agents)
+  "Return AGENTS blocked-first, then most recently used first.
+Never mutates AGENTS."
+  (sort (copy-sequence (or agents (+ghostel-agents)))
+        (lambda (a b)
+          (let ((blocked-a (+ghostel-agent-blocked-p a))
+                (blocked-b (+ghostel-agent-blocked-p b)))
+            (cond ((and blocked-a (not blocked-b)) t)
+                  ((and blocked-b (not blocked-a)) nil)
+                  (t (time-less-p (or (plist-get b :last-used) 0)
+                                  (or (plist-get a :last-used) 0))))))))
+
+(defun +ghostel-session-name (buffer)
+  "Return BUFFER's name without its surrounding asterisks."
+  (string-trim (buffer-name buffer) "\\*+" "\\*+"))
+
+(defun +ghostel-tab-label (buffer)
+  "Return the tab text for BUFFER, marked when its agent is blocked."
+  (let ((name (+ghostel-session-name buffer))
+        (agent (+ghostel-agent-for-buffer buffer)))
+    (if (and agent (+ghostel-agent-blocked-p agent))
+        (concat name " " +ghostel-blocked-marker)
+      name)))
+
+(defun +ghostel-space-candidate (root &optional buffers)
+  "Return the picker line for space ROOT."
+  (let* ((sessions (+ghostel-sessions-in root buffers))
+         (agents (+ghostel-agents-in root))
+         (blocked (seq-some #'+ghostel-agent-blocked-p agents)))
+    (format "%s %s  [%d session%s%s]"
+            (if blocked +ghostel-blocked-marker " ")
+            (+ghostel-space-label root)
+            (length sessions)
+            (if (= 1 (length sessions)) "" "s")
+            (if agents
+                (format ", %d agent%s" (length agents)
+                        (if (= 1 (length agents)) "" "s"))
+              ""))))
+
+(defun +ghostel-agent-candidate (agent)
+  "Return the picker line for AGENT."
+  (let ((buffer (plist-get agent :buffer))
+        (root (plist-get agent :root)))
+    (format "%s %s  %s"
+            (if (+ghostel-agent-blocked-p agent) +ghostel-blocked-marker " ")
+            (if root (+ghostel-space-label root) "?")
+            (if (buffer-live-p buffer)
+                (+ghostel-session-name buffer)
+              "<dead>"))))
+
 (provide '+ghostel-core)
 ;;; +ghostel-core.el ends here
 #+end_src
