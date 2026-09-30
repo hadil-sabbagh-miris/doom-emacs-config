@@ -7,3 +7,5 @@
 /config.html
 # Claude Code "remember" plugin session state — not part of the config
 /.remember/
+/bookmarks
+/custom.el
