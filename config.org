@@ -825,7 +825,7 @@ Keybindings to open files that I work with all the time using the find-file comm
 
 
 ** EVALUATE ELISP EXPRESSIONS
-Changing some keybindings from their defaults to better fit with Doom Emacs, and to avoid conflicts with my window managers which sometimes use the control key in their keybindings.  By default, Doom Emacs does not use 'SPC e' for anything, so I choose to use the format 'SPC e' plus 'key' for these (I also use 'SPC e' for 'eww' keybindings).
+Changing some keybindings from their defaults to better fit with Doom Emacs, and to avoid conflicts with my window managers which sometimes use the control key in their keybindings.  By default, Doom Emacs does not use 'SPC e' for anything, so I choose to use the format 'SPC e' plus 'key' for these.
 
 | COMMAND         | DESCRIPTION                                  | KEYBINDING |
 |-----------------+----------------------------------------------+------------|
@@ -837,7 +837,7 @@ Changing some keybindings from their defaults to better fit with Doom Emacs, and
 
 #+Begin_src emacs-lisp
 (map! :leader
-      (:prefix ("e". "evaluate/ERC/EWW")
+      (:prefix ("e". "evaluate/ERC")
        :desc "Evaluate elisp in buffer"  "b" #'eval-buffer
        :desc "Evaluate defun"            "d" #'eval-defun
        :desc "Evaluate elisp expression" "e" #'eval-expression
@@ -2551,18 +2551,26 @@ ERC is a built-in Emacs IRC client.
 # (add-hook 'doom-after-init-hook (lambda () (mu4e t)))
 # #+end_src
 
-** EWW
-EWW is the Emacs Web Wowser, the builtin browser in Emacs.  Below I set urls to open in a specific browser (eww) with browse-url-browser-function.  By default, Doom Emacs does not use 'SPC e' for anything, so I choose to use the format 'SPC e' plus 'key' for these (I also use 'SPC e' for 'eval' keybindings).  I chose to use 'SPC s w' for eww-search-words because Doom Emacs uses 'SPC s' for 'search' commands.
+** WEB BROWSER
+Links open in the system default browser.  =browse-url-default-browser= dispatches on =system-type=, so it hands off to =open= on macOS and to the desktop handler elsewhere.  EWW is not used: the =:emacs eww= module is commented out in init.el, and nothing here routes a URL back into Emacs.  I kept 'SPC s w' for searching the web for the region, because Doom Emacs uses 'SPC s' for 'search' commands.
 
 #+BEGIN_SRC emacs-lisp
-(setq browse-url-browser-function 'eww-browse-url)
+(setq browse-url-browser-function #'browse-url-default-browser
+      browse-url-secondary-browser-function #'browse-url-default-browser)
+
+(defvar +browse-search-prefix "https://duckduckgo.com/?q="
+  "URL prefix `+browse/search-words' appends its query to.")
+
+(defun +browse/search-words (beg end)
+  "Search the web for the text between BEG and END."
+  (interactive "r")
+  (browse-url (concat +browse-search-prefix
+                      (url-hexify-string
+                       (buffer-substring-no-properties beg end)))))
+
 (map! :leader
       :desc "Search web for text between BEG/END"
-      "s w" #'eww-search-words
-      ;; Bare prefix — see the note in the ERC block above.
-      (:prefix "e"
-       :desc "Eww web browser" "w" #'eww
-       :desc "Eww reload page" "R" #'eww-reload))
+      "s w" #'+browse/search-words)
 #+END_SRC
 
 
