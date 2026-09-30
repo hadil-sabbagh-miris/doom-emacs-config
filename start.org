@@ -1,6 +1,3 @@
-#+STARTUP: inlineimages
-
-[[file:./images/emacs-start-page.png]]
 
 ⦿ *IMPORTANT KEYBINDINGS*
 |------------+---------------------+------------------------------------|
@@ -37,6 +34,19 @@
 | =4= | [[elisp:(find-file (concat (getenv "HOME") "/.config/doom/eshell/aliases"))][eshell/aliases]] | Aliases file for the eshell.                               |
 | =5= | [[elisp:(find-file (concat (getenv "HOME") "/.config/doom/eshell/profile"))][eshell/profile]] | Profile for the eshell.                                    |
 |---+----------------+------------------------------------------------------------|
+
+⦿ *GHOSTEL SESSION MANAGEMENT* (SPC k prefix)
+|----+------------------------------------+-------------------------------------|
+| SPC k n   | [[elisp:(+ghostel/new-session)][+ghostel/new-session]]        | New named session                   |
+| SPC k R   | [[elisp:(+ghostel/rename-session)][+ghostel/rename-session]]     | Rename current session              |
+| SPC k k   | [[elisp:(+ghostel/kill-session)][+ghostel/kill-session]]       | Kill current session                |
+| SPC k SPC | [[elisp:(+ghostel/toggle-last-session)][+ghostel/toggle-last-session]] | Switch to previous session          |
+| SPC k s   | [[elisp:(+ghostel/switch-space)][+ghostel/switch-space]]       | Pick a worktree space               |
+| SPC k l   | [[elisp:(+ghostel/switch-session)][+ghostel/switch-session]]     | Pick a session in this space        |
+| SPC k a   | [[elisp:(+ghostel/switch-agent)][+ghostel/switch-agent]]       | Pick an agent, all spaces           |
+| g <right> | [[elisp:(centaur-tabs-forward)][centaur-tabs-forward]]       | Next session                        |
+| g <down>  | [[elisp:(centaur-tabs-forward-group)][centaur-tabs-forward-group]] | Next space                          |
+|----+------------------------------------+-------------------------------------|
 
 =NOTE=: 'SPC f p' [[elisp:(doom/find-file-in-private-config)][doom/find-file-in-private-config]])
 
