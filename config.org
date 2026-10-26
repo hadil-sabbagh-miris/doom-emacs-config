@@ -2781,9 +2781,9 @@ Settings for the various shells and terminal emulators within Emacs.
 ** REMOTE LAPTOP
 The Linux GPU laptop is =udev= in =~/.ssh/config=. Open any of its files over TRAMP, e.g. =/ssh:udev:~/.bashrc=; =doom/sudo-this-file= reopens one as root. Eglot runs only for files inside an aqua worktree there, through =~/bin/aqua-env= on the laptop, which loads =build.env= and, under =python/romeo_worker/=, the =romeo-worker= conda env.
 
-| COMMAND           | DESCRIPTION                          | KEYBINDING |
-|-------------------+--------------------------------------+------------|
-| +udev/romeo-shell | /Laptop's romeo tmux session in vterm/ | SPC o L    |
+| COMMAND           | DESCRIPTION                              | KEYBINDING |
+|-------------------+------------------------------------------+------------|
+| +udev/romeo-shell | /Laptop's romeo tmux session in ghostel/ | SPC o L    |
 
 #+begin_src emacs-lisp
 (defvar +udev-aqua-env "/home/developer/bin/aqua-env"
@@ -2794,11 +2794,15 @@ The Linux GPU laptop is =udev= in =~/.ssh/config=. Open any of its files over TR
   (setq tramp-use-connection-share nil))
 
 (defun +udev/romeo-shell ()
-  "Open the laptop's romeo tmux session in vterm."
+  "Open the laptop's romeo tmux session in ghostel."
   (interactive)
+  (require 'ghostel)
   (let ((default-directory "~/")
-        (vterm-shell "ssh -t udev tmux new -A -s romeo ~/bin/aqua-env romeo-worker"))
-    (vterm "*udev:romeo*")))
+        (buf (get-buffer-create "*udev:romeo*")))
+    (pop-to-buffer-same-window buf)
+    (unless (process-live-p (buffer-local-value 'ghostel--process buf))
+      (ghostel-exec buf "ssh" '("-t" "udev" "tmux" "new" "-A" "-s" "romeo"
+                                "~/bin/aqua-env" "romeo-worker")))))
 
 (map! :map doom-leader-open-map
       :desc "Laptop romeo shell" "L" #'+udev/romeo-shell)
