@@ -2830,6 +2830,13 @@ The Linux GPU laptop is =udev= in =~/.ssh/config=. Open any of its files over TR
       (setq-local eglot-connect-timeout 120))
     (apply fn args)))
 
+;; Laptop buffers keep eglot's diagnostics only: command checkers run over
+;; TRAMP alongside eglot and hit "Forbidden reentrant call of Tramp".
+(add-hook! 'flycheck-mode-hook
+  (defun +udev--eglot-only-checker-h ()
+    (when (file-remote-p default-directory)
+      (setq-local flycheck-checkers '(eglot-check)))))
+
 (defun +udev--eglot-contact (local project)
   "LOCAL here, or LOCAL inside aqua-env when PROJECT is a laptop aqua worktree."
   (let ((root (project-root project)))
