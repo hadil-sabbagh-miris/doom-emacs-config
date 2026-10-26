@@ -2292,6 +2292,11 @@ Dired is the file manager within Emacs.  Below, I setup keybindings for image pr
         :desc "Peep-dired image previews" "d p" #'peep-dired
         :desc "Dired view file"           "d v" #'dired-view-file)))
 
+;; Emacs 32 dev: an `ls' error nobody displays leaves this set, and every
+;; later dired buffer is then killed as "failed" (dirvish crashes on the nil).
+(advice-add 'dired-internal-noselect :before
+            (lambda (&rest _) (setq dired--ls-error-buffer nil)))
+
 (evil-define-key 'normal dired-mode-map
   (kbd "M-RET") 'dired-display-file
   (kbd "h") 'dired-up-directory
@@ -2737,6 +2742,10 @@ elsewhere, wrap the ~alert~ calls in ~(unless (frame-focus-state) ...)~.
         :desc "Ghostel"             "g" #'ghostel
         :desc "New ghostel session" "G" (cmd! (ghostel t))))
 
+(use-package! evil-ghostel
+  :after (ghostel evil)
+  :hook (ghostel-mode . evil-ghostel-mode))
+
 #+END_SRC
 
 
@@ -2766,6 +2775,79 @@ Settings for the various shells and terminal emulators within Emacs.
       :desc "Eshell popup toggle"    "e t" #'+eshell/toggle
       :desc "Counsel eshell history" "e h" #'counsel-esh-history
       :desc "Vterm popup toggle"     "v t" #'+vterm/toggle)
+#+END_SRC
+
+
+** REMOTE LAPTOP
+The Linux GPU laptop is =udev= in =~/.ssh/config=. Open any of its files over TRAMP, e.g. =/ssh:udev:~/.bashrc=; =doom/sudo-this-file= reopens one as root. Eglot runs only for files inside an aqua worktree there, through =~/bin/aqua-env= on the laptop, which loads =build.env= and, under =python/romeo_worker/=, the =romeo-worker= conda env.
+
+| COMMAND           | DESCRIPTION                          | KEYBINDING |
+|-------------------+--------------------------------------+------------|
+| +udev/romeo-shell | /Laptop's romeo tmux session in vterm/ | SPC o L    |
+
+#+begin_src emacs-lisp
+(defvar +udev-aqua-env "/home/developer/bin/aqua-env"
+  "Laptop script that runs a command inside an aqua worktree's env.")
+
+(after! tramp
+  ;; Use ~/.ssh/config's ControlMaster, not TRAMP's own.
+  (setq tramp-use-connection-share nil))
+
+(defun +udev/romeo-shell ()
+  "Open the laptop's romeo tmux session in vterm."
+  (interactive)
+  (let ((default-directory "~/")
+        (vterm-shell "ssh -t udev tmux new -A -s romeo ~/bin/aqua-env romeo-worker"))
+    (vterm "*udev:romeo*")))
+
+(map! :map doom-leader-open-map
+      :desc "Laptop romeo shell" "L" #'+udev/romeo-shell)
+
+(defun +udev--aqua-root (dir)
+  "Root of the aqua worktree holding remote DIR, or nil."
+  (and (file-remote-p dir) (locate-dominating-file dir "build.env")))
+
+;; One pyright per Python env: romeo_worker is its own project on the laptop.
+(defun +udev--romeo-project (dir)
+  (let ((dir (file-name-as-directory (expand-file-name dir))))
+    (when (and (file-remote-p dir)
+               (string-match "\\`\\(.*/python/romeo_worker/\\)" dir))
+      (cons 'transient (match-string 1 dir)))))
+(add-hook 'project-find-functions #'+udev--romeo-project -90)
+
+(defadvice! +udev--eglot-only-in-aqua-a (fn &rest args)
+  "Skip eglot for laptop files outside an aqua worktree."
+  :around #'eglot-ensure
+  (unless (and (file-remote-p default-directory)
+               (not (+udev--aqua-root default-directory)))
+    ;; gopls's first load of webservices over TRAMP outlasts the 30 s default.
+    ;; Buffer-local, since eglot-ensure connects later from post-command-hook.
+    (when (file-remote-p default-directory)
+      (setq-local eglot-connect-timeout 120))
+    (apply fn args)))
+
+(defun +udev--eglot-contact (local project)
+  "LOCAL here, or LOCAL inside aqua-env when PROJECT is a laptop aqua worktree."
+  (let ((root (project-root project)))
+    (if (+udev--aqua-root root)
+        (append (list +udev-aqua-env
+                      (if (string-match-p "/python/romeo_worker/" root)
+                          "romeo-worker" "aqua"))
+                local)
+      local)))
+
+(defun +udev--gopls-contact (_interactive project)
+  (+udev--eglot-contact '("gopls") project))
+
+(defun +udev--pyright-contact (_interactive project)
+  (+udev--eglot-contact '("pyright-langserver" "--stdio") project))
+
+;; Added after the CODING / LSP entries, so these win.
+(after! eglot
+  (add-to-list 'eglot-server-programs
+               '((go-mode go-ts-mode) . +udev--gopls-contact))
+  (add-to-list 'eglot-server-programs
+               '((python-mode python-ts-mode) . +udev--pyright-contact)))
 #+END_SRC
 
 
