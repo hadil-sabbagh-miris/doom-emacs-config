@@ -73,6 +73,17 @@
 (package! shell-maker)
 (package! acp)
 (package! agent-shell)
+;; Floating status panel. The UI is Rust compiled to WASM; Homebrew's cargo has no
+;; wasm target, so the build puts rustup's first on PATH.
+(package! workspace-hud
+  :recipe (:host github :repo "nohzafk/emacs-workspace-hud"
+           :files ("lisp/*.el" "emacs-egui/lisp/*.el"
+                   ("ui" "ui/index.html") ("ui/pkg" "ui/pkg/*"))
+           :pre-build (("sh" "-c" "cd ui && PATH=\"$HOME/.cargo/bin:$PATH\" wasm-pack build --target web --release")))
+  :pin "5ec585cd106ba061a9f40588bc4aca6fda5adda6")
+(package! agent-shell-hud
+  :recipe (:host github :repo "nohzafk/agent-shell-hud")
+  :pin "7b039ca39636cd44f46a76f4d581a0228af823c5")
 ;; (package! claudemacs
 ;;   :recipe (:host github :repo "cpoile/claudemacs"))
 (package! claude-code-ide

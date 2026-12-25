@@ -1714,6 +1714,59 @@ the login of the =claude= CLI.
     (evil-set-initial-state mode 'emacs)))
 #+end_src
 
+** AGENT SHELL HUD
+Floating panel, top right, with agent, git and LSP status. It starts with the
+first agent shell, then also shows in code buffers. =SPC l h= toggles it. It needs
+an Emacs with xwidgets, and =wasm-pack= for the build.
+#+begin_src emacs-lisp
+(defvar my/workspace-hud-git-cache (make-hash-table :test 'equal))
+(defvar my/workspace-hud-git-use-cache nil)
+
+(use-package! workspace-hud
+  :when (featurep 'xwidget-internal)
+  :commands (workspace-hud-toggle workspace-hud-auto-mode)
+  :init
+  (map! :leader
+        (:prefix ("l" . "claude")
+         :desc "Status HUD toggle" "h" #'workspace-hud-toggle))
+  :config
+  ;; straight flattens lisp/, so the package's own "../ui/" path is wrong.
+  (emacs-egui-register-app
+   "workspace-hud"
+   (expand-file-name "ui/" (file-name-directory (locate-library "workspace-hud"))))
+
+  ;; SECURITY: /api/file serves any readable file with CORS "*", so any web page
+  ;; that finds the port could read ~/.ssh. The HUD does not use it.
+  (define-advice emacs-egui--httpd-respond (:around (fn proc path) block-file-route)
+    (if (string-prefix-p "/api/file" path)
+        (emacs-egui--httpd-send proc "404 Not Found" "text/plain; charset=utf-8"
+                                (string-to-unibyte "Not Found"))
+      (funcall fn proc path)))
+
+  ;; The agent section refreshes every second, and each refresh runs five
+  ;; blocking git commands. Reuse their output for 5 s there; skip TRAMP.
+  (define-advice workspace-hud--git (:around (fn root &rest args) cache)
+    (unless (file-remote-p root)
+      (let* ((key (cons root args))
+             (hit (gethash key my/workspace-hud-git-cache)))
+        (if (and my/workspace-hud-git-use-cache hit
+                 (< (- (float-time) (car hit)) 5))
+            (cdr hit)
+          (let ((out (apply fn root args)))
+            (puthash key (cons (float-time) out) my/workspace-hud-git-cache)
+            out))))))
+
+(use-package! agent-shell-hud
+  :when (featurep 'xwidget-internal)
+  :after agent-shell
+  :config
+  (define-advice agent-shell-hud--push-status (:around (fn buf) cache-git)
+    (let ((my/workspace-hud-git-use-cache t))
+      (funcall fn buf)))
+  (workspace-hud-auto-mode 1)
+  (agent-shell-hud-mode 1))
+#+end_src
+
 * ORG
 ** Org directory
 Set =org-directory= before Org loads (must precede the package).
