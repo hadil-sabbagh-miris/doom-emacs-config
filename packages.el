@@ -70,6 +70,9 @@
                    ("terminfo/65" "terminfo/65/*")
                    ("integration" "integration/*")
                    (:exclude ".dir-locals.el" "test.el"))))
+(package! shell-maker)
+(package! acp)
+(package! agent-shell)
 ;; (package! claudemacs
 ;;   :recipe (:host github :repo "cpoile/claudemacs"))
 (package! claude-code-ide

@@ -1655,6 +1655,32 @@ EVENT is the wheel event; DIR is -1 (up) or +1 (down)."
                          emulation-mode-map-alists)))))))
 #+end_src
 
+** AGENT SHELL
+Claude in a native Emacs buffer over ACP, beside =claude-code-ide=. Needs the
+adapter on PATH: =npm install -g @agentclientprotocol/claude-agent-acp=. It uses
+the login of the =claude= CLI.
+#+begin_src emacs-lisp
+(use-package! agent-shell
+  :commands (agent-shell agent-shell-toggle agent-shell-send-dwim)
+  :init
+  (map! :leader
+        (:prefix ("l" . "claude")
+         :desc "Agent shell"          "a" #'agent-shell
+         :desc "Agent shell toggle"   "A" #'agent-shell-toggle
+         :desc "Send to agent shell"  "d" #'agent-shell-send-dwim))
+  :config
+  (setq agent-shell-preferred-agent-config 'claude-code)
+  ;; Insert state writes multi-line prompts; normal state sends.
+  (map! :map agent-shell-mode-map
+        :i "RET" #'newline
+        :n "RET" #'shell-maker-submit)
+  ;; Diff buffers use plain y/n/p/q keys, which evil would swallow.
+  (add-hook! 'diff-mode-hook
+    (defun my/agent-shell-diff-emacs-state-h ()
+      (when (string-match-p "\\*agent-shell-diff\\*" (buffer-name))
+        (evil-emacs-state)))))
+#+end_src
+
 * ORG
 ** Org directory
 Set =org-directory= before Org loads (must precede the package).
