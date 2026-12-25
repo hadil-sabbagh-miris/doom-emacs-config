@@ -1082,7 +1082,7 @@ Pin both faces to terminal parents to break the loop.
          (clojurescript-mode . eglot-ensure))
   :config
   ;; Optional: Tweak formatting and UI
-  (setq eglot-events-buffer-size 0)
+  (setq eglot-events-buffer-config '(:size 0 :format full))
 
   ;; Setup server program paths if needed
   (add-to-list 'eglot-server-programs
@@ -1476,11 +1476,20 @@ Uses project-relative path by default. With prefix arg, use absolute path."
                      (file-name-nondirectory buffer-file-name)))
     (message "mdopen serving %s" buffer-file-name))
 
+  ;; Native fontification runs sh-mode per fenced block; fences nested in
+  ;; list items made long runbooks freeze.
+  (setq markdown-fontify-code-blocks-natively nil)
+
   ;; Also fix the built-in SPC m o path so both keybinds work
   (setq markdown-open-command nil)
   (advice-add 'markdown-open :override #'+markdown/open-with-mdopen)
 
+  ;; Clickable links: mouse on [text](link), bare URLs too, RET in normal state.
+  (setq markdown-mouse-follow-link t)
+  (add-hook 'markdown-mode-hook #'goto-address-mode)
+
   (map! :map markdown-mode-map
+        :n "RET" #'markdown-follow-thing-at-point
         :localleader
         "p" #'+markdown/open-with-mdopen))
 #+end_src
@@ -1559,41 +1568,46 @@ Uses project-relative path by default. With prefix arg, use absolute path."
   ;; Claude. A buffer-local `local-set-key' can never outrank that, which is
   ;; why the divisor used to have no effect on ghostel. So we register our OWN
   ;; emulation entry *ahead* of ghostel's, gated on a buffer-local flag set
-  ;; only in Claude buffers; for the one-in-N events we keep, we re-inject them
-  ;; so ghostel's own handler forwards them normally (decimation, not
-  ;; re-encoding — robust to however ghostel scrolls). Under vterm there is no
-  ;; such competitor, so we synthesize Meta+j/Meta+k there instead.
+  ;; only in Claude buffers; for the one-in-N events we keep, we call
+  ;; ghostel's forwarder directly. Under vterm there is no such competitor,
+  ;; so we synthesize Meta+j/Meta+k there instead.
   (defvar my/claude-code-ide-wheel-divisor 2
     "Wheel events per acted-on scroll step in Claude buffers. Higher = slower.")
   (defvar-local my/claude-code-ide--wheel-accum 0
     "Signed accumulator of wheel events since the last acted-on step.")
   (defvar-local my/claude-code-ide--wheel-intercept nil
     "Non-nil in Claude buffers to activate the wheel-throttle emulation map.")
-  (defun my/claude-code-ide--reenable-intercept ()
-    "Re-arm the throttle intercept after one re-injected wheel event."
-    (setq my/claude-code-ide--wheel-intercept t)
-    (remove-hook 'pre-command-hook #'my/claude-code-ide--reenable-intercept t))
   (defun my/claude-code-ide--wheel (event dir)
     "Act on one of every `my/claude-code-ide-wheel-divisor' wheel events.
 EVENT is the wheel event; DIR is -1 (up) or +1 (down)."
-    ;; Reset on a direction flip so reversing responds immediately.
-    (unless (eq (cl-signum my/claude-code-ide--wheel-accum) dir)
-      (setq my/claude-code-ide--wheel-accum 0))
-    (cl-incf my/claude-code-ide--wheel-accum dir)
-    (when (>= (abs my/claude-code-ide--wheel-accum)
-              my/claude-code-ide-wheel-divisor)
-      (setq my/claude-code-ide--wheel-accum 0)
-      (cond
-       ;; Ghostel: let this one event fall through to ghostel's own wheel
-       ;; handler (which forwards it to the pty). Disable our higher-priority
-       ;; intercept, re-inject the event, and re-arm on the next command.
-       ((derived-mode-p 'ghostel-mode)
-        (setq my/claude-code-ide--wheel-intercept nil)
-        (setq unread-command-events (cons event unread-command-events))
-        (add-hook 'pre-command-hook #'my/claude-code-ide--reenable-intercept nil t))
-       ;; Vterm: synthesize a scroll keystroke instead.
-       ((derived-mode-p 'vterm-mode)
-        (vterm-send-key (if (> dir 0) "j" "k") nil t nil)))))
+    ;; Emacs runs a wheel command in the selected window's buffer. Work in the
+    ;; buffer under the mouse, or state lands in whichever buffer has focus.
+    (with-current-buffer
+        (let ((win (posn-window (event-start event))))
+          (window-buffer (if (framep win) (frame-selected-window win) win)))
+      (if (and (derived-mode-p 'ghostel-mode)
+               (not (and (ghostel--terminal-input-mode-p)
+                         (ghostel--mouse-tracking-p ghostel--term))))
+          ;; The program does not track the mouse (a plain shell, copy mode):
+          ;; hand the event to the native scroll command, unthrottled.
+          (let ((cmd (let ((my/claude-code-ide--wheel-intercept nil)
+                           (ghostel--scroll-intercept-active nil))
+                       (key-binding (vector (if (> dir 0) 'wheel-down 'wheel-up))))))
+            (when (commandp cmd)
+              (setq this-command cmd)
+              (call-interactively cmd)))
+        ;; Reset on a direction flip so reversing responds immediately.
+        (unless (eq (cl-signum my/claude-code-ide--wheel-accum) dir)
+          (setq my/claude-code-ide--wheel-accum 0))
+        (cl-incf my/claude-code-ide--wheel-accum dir)
+        (when (>= (abs my/claude-code-ide--wheel-accum)
+                  my/claude-code-ide-wheel-divisor)
+          (setq my/claude-code-ide--wheel-accum 0)
+          (cond
+           ((derived-mode-p 'ghostel-mode)
+            (ghostel--forward-scroll-event event (if (> dir 0) 5 4)))
+           ((derived-mode-p 'vterm-mode)
+            (vterm-send-key (if (> dir 0) "j" "k") nil t nil)))))))
   (defun my/claude-code-ide-wheel-up (event)
     (interactive "e")
     (my/claude-code-ide--wheel event -1))
@@ -2742,6 +2756,14 @@ elsewhere, wrap the ~alert~ calls in ~(unless (frame-focus-state) ...)~.
         :desc "Ghostel"             "g" #'ghostel
         :desc "New ghostel session" "G" (cmd! (ghostel t))))
 
+;; Something drops ghostel's redraw timer from `timer-list' without clearing
+;; the slot; ghostel then never reschedules and output waits for a keystroke.
+(defadvice! +ghostel--drop-stale-redraw-timer-a (&rest _)
+  :before #'ghostel--invalidate
+  (when (and ghostel--redraw-timer
+             (not (memq ghostel--redraw-timer timer-list)))
+    (setq ghostel--redraw-timer nil)))
+
 (use-package! evil-ghostel
   :after (ghostel evil)
   :hook (ghostel-mode . evil-ghostel-mode))
@@ -2783,7 +2805,8 @@ The Linux GPU laptop is =udev= in =~/.ssh/config=. Open any of its files over TR
 
 | COMMAND           | DESCRIPTION                              | KEYBINDING |
 |-------------------+------------------------------------------+------------|
-| +udev/romeo-shell | /Laptop's romeo tmux session in ghostel/ | SPC o L    |
+| +udev/romeo-shell | /Romeo shell on the laptop in ghostel/   | SPC o L    |
+| +udev/romeo-shell | /Another romeo shell on the laptop/      | SPC u SPC o L |
 
 #+begin_src emacs-lisp
 (defvar +udev-aqua-env "/home/developer/bin/aqua-env"
@@ -2791,21 +2814,38 @@ The Linux GPU laptop is =udev= in =~/.ssh/config=. Open any of its files over TR
 
 (after! tramp
   ;; Use ~/.ssh/config's ControlMaster, not TRAMP's own.
-  (setq tramp-use-connection-share nil))
+  (setq tramp-use-connection-share nil
+        tramp-verbose 1
+        remote-file-name-inhibit-locks t
+        remote-file-name-inhibit-auto-save-visited t)
+  ;; Run eglot servers over plain ssh pipes; TRAMP's default pty garbles LSP.
+  (connection-local-set-profile-variables
+   'remote-direct-async-process '((tramp-direct-async-process . t)))
+  (connection-local-set-profiles
+   '(:application tramp :protocol "ssh") 'remote-direct-async-process))
 
-(defun +udev/romeo-shell ()
-  "Open the laptop's romeo tmux session in ghostel."
-  (interactive)
+(defun +udev/romeo-shell (&optional new)
+  "Open a romeo shell on the laptop in ghostel.  With prefix arg NEW, open another."
+  (interactive "P")
   (require 'ghostel)
   (let ((default-directory "~/")
-        (buf (get-buffer-create "*udev:romeo*")))
+        (buf (if new
+                 (generate-new-buffer "*udev:romeo*")
+               (get-buffer-create "*udev:romeo*"))))
     (pop-to-buffer-same-window buf)
     (unless (process-live-p (buffer-local-value 'ghostel--process buf))
-      (ghostel-exec buf "ssh" '("-t" "udev" "tmux" "new" "-A" "-s" "romeo"
-                                "~/bin/aqua-env" "romeo-worker")))))
+      (ghostel-exec buf "ssh" '("-t" "udev" "~/bin/aqua-env" "romeo-worker")))
+    ;; centaur-tabs lists only workspace buffers; see `+ghostel/new-session'.
+    (when (and (bound-and-true-p persp-mode) (fboundp 'persp-add-buffer))
+      (persp-add-buffer buf))))
 
 (map! :map doom-leader-open-map
       :desc "Laptop romeo shell" "L" #'+udev/romeo-shell)
+
+;; Each vc call on a laptop file is an ssh round trip; magit still works.
+(after! vc
+  (setq vc-ignore-dir-regexp
+        (format "%s\\|%s" vc-ignore-dir-regexp tramp-file-name-regexp)))
 
 (defun +udev--aqua-root (dir)
   "Root of the aqua worktree holding remote DIR, or nil."
@@ -3347,9 +3387,10 @@ fresh empty map — which is the bug that had silently wiped =SPC t=, =SPC w=,
   (defun +ghostel-tabs-buffer-groups ()
     "Group ghostel buffers by space; delegate everything else upstream."
     (if (derived-mode-p 'ghostel-mode)
-        (list (if-let* ((root (+ghostel-space-of (current-buffer))))
-                  (+ghostel-space-label root)
-                "Ghostel"))
+        (list (cond ((string-prefix-p "*udev:" (buffer-name)) "udev")
+                    ((when-let* ((root (+ghostel-space-of (current-buffer))))
+                       (+ghostel-space-label root)))
+                    (t "Ghostel")))
       (centaur-tabs-buffer-groups)))
 
   (setq centaur-tabs-buffer-groups-function #'+ghostel-tabs-buffer-groups)
