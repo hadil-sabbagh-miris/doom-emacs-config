@@ -1670,15 +1670,48 @@ the login of the =claude= CLI.
          :desc "Send to agent shell"  "d" #'agent-shell-send-dwim))
   :config
   (setq agent-shell-preferred-agent-config 'claude-code)
-  ;; Insert state writes multi-line prompts; normal state sends.
+  ;; RET sends and C-RET adds a line, in insert and normal state. Use
+  ;; `agent-shell-submit': it queues the prompt while the agent is busy.
   (map! :map agent-shell-mode-map
-        :i "RET" #'newline
-        :n "RET" #'shell-maker-submit)
-  ;; Diff buffers use plain y/n/p/q keys, which evil would swallow.
-  (add-hook! 'diff-mode-hook
-    (defun my/agent-shell-diff-emacs-state-h ()
-      (when (string-match-p "\\*agent-shell-diff\\*" (buffer-name))
-        (evil-emacs-state)))))
+        :ni "RET"        #'agent-shell-submit
+        :ni "C-RET"      #'agent-shell-newline
+        :ni "C-<return>" #'agent-shell-newline
+        :n "TAB"       #'agent-shell-next-item
+        :n [tab]       #'agent-shell-next-item
+        :n "<backtab>" #'agent-shell-previous-item
+        :m "]]"        #'agent-shell-next-item
+        :m "[["        #'agent-shell-previous-item
+        :localleader
+        :desc "Permission buttons" "p" #'agent-shell-jump-to-latest-permission-button-row
+        :desc "Interrupt"          "k" #'agent-shell-interrupt
+        :desc "Cycle mode"         "s" #'agent-shell-cycle-session-mode
+        :desc "Set mode"           "m" #'agent-shell-set-session-mode
+        :desc "Set model"          "v" #'agent-shell-set-session-model
+        :desc "Set thinking"       "t" #'agent-shell-set-session-thought-level
+        :desc "Compose prompt"     "c" #'agent-shell-prompt-compose
+        :desc "Copy last output"   "y" #'agent-shell-copy-last-output
+        :desc "Transcript"         "o" #'agent-shell-open-transcript)
+  ;; With the completion popup open, RET still sends; TAB picks the candidate.
+  (defun my/agent-shell-close-popup-and-submit ()
+    (interactive)
+    (company-abort)
+    (call-interactively #'agent-shell-submit))
+  (add-hook! 'agent-shell-mode-hook
+    (defun my/agent-shell-company-keys-h ()
+      (when (require 'company nil t)
+        (let ((map (make-sparse-keymap)))
+          (set-keymap-parent map (default-value 'company-active-map))
+          (dolist (key '([return] [?\r]))
+            (define-key map key #'my/agent-shell-close-popup-and-submit))
+          (dolist (key '([tab] [?\t]))
+            (define-key map key #'company-complete-selection))
+          (setq-local company-active-map map)))))
+  ;; These buffers are driven by plain keys (y/n/p/q...), which evil would
+  ;; swallow. C-z switches to evil states.
+  (dolist (mode '(agent-shell-diff-mode
+                  agent-shell-viewport-view-mode
+                  agent-shell-buffer-list-mode))
+    (evil-set-initial-state mode 'emacs)))
 #+end_src
 
 * ORG
