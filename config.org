@@ -1664,7 +1664,7 @@ the login of the =claude= CLI.
   :commands (agent-shell agent-shell-toggle agent-shell-send-dwim)
   :init
   (map! :leader
-        (:prefix ("l" . "claude")
+        (:prefix "l" ; no label here: a label resets the keys bound above
          :desc "Agent shell"          "a" #'agent-shell
          :desc "Agent shell toggle"   "A" #'agent-shell-toggle
          :desc "Send to agent shell"  "d" #'agent-shell-send-dwim))
@@ -1727,13 +1727,19 @@ an Emacs with xwidgets, and =wasm-pack= for the build.
   :commands (workspace-hud-toggle workspace-hud-auto-mode)
   :init
   (map! :leader
-        (:prefix ("l" . "claude")
+        (:prefix "l" ; no label, as in AGENT SHELL
          :desc "Status HUD toggle" "h" #'workspace-hud-toggle))
   :config
   ;; straight flattens lisp/, so the package's own "../ui/" path is wrong.
   (emacs-egui-register-app
    "workspace-hud"
    (expand-file-name "ui/" (file-name-directory (locate-library "workspace-hud"))))
+
+  ;; These hooks select the HUD's frame and give it a workspace: the crew app
+  ;; then lays itself out inside the HUD.
+  (define-advice workspace-hud--make-frame (:around (fn &rest args) no-frame-hooks)
+    (let ((after-make-frame-functions nil))
+      (apply fn args)))
 
   ;; SECURITY: /api/file serves any readable file with CORS "*", so any web page
   ;; that finds the port could read ~/.ssh. The HUD does not use it.
@@ -1765,6 +1771,69 @@ an Emacs with xwidgets, and =wasm-pack= for the build.
       (funcall fn buf)))
   (workspace-hud-auto-mode 1)
   (agent-shell-hud-mode 1))
+#+end_src
+
+** AGENT WORKSPACE
+The mayor's crew app, on =~/projects=. =SPC l w= opens it and starts the mayor. In it, =gm= shows and hides the map and
+=?= lists the keys; in an agent's session, =C-c w ?=. The packages come from =~/src/agent-workspace=: after a change there, run =doom sync= and restart.
+#+begin_src emacs-lisp
+(use-package! agent-ui
+  :after-call doom-first-input-hook
+  :config (agent-ui-mode 1))
+
+(use-package! agent-workspace
+  :commands (agent-workspace-open agent-workspace-mode)
+  :init
+  (setq agent-workspace-loop nil
+        agent-workspace-close-on-merge nil
+        agent-workspace-spawn-limit 4
+        agent-workspace-thread-pause 20
+        agent-workspace-message-limit 30
+        agent-workspace-map-file "ai/map.md"
+        agent-workspace-map-heading "Needs you"
+        agent-workspace-boundary-paths
+        '(".beads/config.yaml" ".beads/metadata.json" ".agent-workspace" ".claude"
+          "ai" "CLAUDE.md" "scripts"))
+  (defun my/agent-workspace-open ()
+    "Open the mayor's crew."
+    (interactive)
+    (let ((default-directory "~/projects/"))
+      (agent-workspace-open)))
+  (map! :leader
+        (:prefix "l" ; no label, as in AGENT SHELL
+         :desc "Crew app" "w" #'my/agent-workspace-open))
+  :config
+  (agent-workspace-mode 1)
+
+  (defun my/agent-workspace-notify-hand (agent)
+    "Post a desktop notification: AGENT raised its hand, and for what."
+    (my/notify (or (plist-get (agent-workspace-agent-ask agent) :title) "needs you")
+               (agent-workspace-agent-name agent)))
+  (add-hook 'agent-workspace-hand-functions #'my/agent-workspace-notify-hand))
+
+(defun my/agent-workspace-evil-keys ()
+  "The app's keys in evil's normal and motion states too."
+  (dolist (variable agent-workspace-keymaps)
+    (unless (eq variable 'agent-workspace-compose-mode-map)
+      (let ((map (symbol-value variable)))
+        (pcase-dolist (`(,keys . ,command) (agent-workspace-keymap-bindings map))
+          ;; The map's plain g would hide gm and gg: gr redraws instead.
+          (unless (and (eq variable 'agent-workspace-map-mode-map) (equal keys [?g]))
+            (evil-define-key* '(normal motion) map keys command))))))
+  (evil-define-key* '(normal motion) agent-workspace-map-mode-map
+    (kbd "gr") #'agent-workspace-map-redraw
+    (kbd "gm") #'agent-workspace-map-toggle)
+  (evil-set-initial-state 'agent-workspace-compose-mode 'insert)
+  (evil-define-key* '(normal insert) agent-workspace-compose-mode-map
+    (kbd "RET") #'agent-workspace-compose-send))
+
+(with-eval-after-load 'evil
+  (with-eval-after-load 'agent-workspace-keys
+    (my/agent-workspace-evil-keys)))
+
+(with-eval-after-load 'agent-shell
+  (with-eval-after-load 'agent-workspace
+    (define-key agent-shell-mode-map (kbd "C-c w") agent-workspace-session-map)))
 #+end_src
 
 * ORG

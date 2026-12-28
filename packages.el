@@ -122,6 +122,16 @@
 (package! tldr)
 (package! wc-mode)
 (package! beacon)
+;; The mayor's crew app, from the fork on this Mac. vui is what agent-ui needs: from there too, so that a sync
+;; downloads nothing and takes the version the fork is tested with.
+(package! vui
+  :recipe (:type nil :local-repo "~/src/agent-workspace/.deps/vui"))
+(package! agent-ui
+  :recipe (:type nil :local-repo "~/src/agent-workspace/.deps/agent-ui"
+           :files (:defaults "bin" "assets" "skills")))
+(package! agent-workspace
+  :recipe (:type nil :local-repo "~/src/agent-workspace"
+           :files (:defaults "bin" "skills" "docs" "starters")))
 (package! clippy)
 (package! minimap)
 (package! olivetti)
