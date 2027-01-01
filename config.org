@@ -3171,6 +3171,12 @@ Doom's env snapshot (=doom sync --env= after exporting it in your shell) for
   (gptel-make-anthropic "Claude"
     :stream t
     :key (lambda () (getenv "ANTHROPIC_API_KEY")))
+  ;; Qwen4 on the MacBook Pro; needs `ssh -fN -L 8080:localhost:8080 mbp'.
+  (gptel-make-openai "Qwen4"
+    :protocol "http"
+    :host "localhost:8080"
+    :stream t
+    :models '(qwen4))
   (setq gptel-default-mode 'org-mode
         gptel-model 'claude-sonnet-4-5
         gptel-backend (gptel-get-backend "Claude")))
