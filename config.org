@@ -1670,8 +1670,10 @@ the login of the =claude= CLI.
          :desc "Send to agent shell"  "d" #'agent-shell-send-dwim))
   :config
   (setq agent-shell-preferred-agent-config 'claude-code)
-  ;; RET sends and C-RET adds a line, in insert and normal state. Use
-  ;; `agent-shell-submit': it queues the prompt while the agent is busy.
+  ;; RET sends and C-RET adds a line, in insert and normal state. While the
+  ;; agent is busy, RET sends into the running turn and M-RET queues.
+  (setq agent-shell-busy-submit-default-function #'agent-shell-busy-submit-steer
+        agent-shell-busy-submit-override-function #'agent-shell-busy-submit-queue)
   (map! :map agent-shell-mode-map
         :ni "RET"        #'agent-shell-submit
         :ni "C-RET"      #'agent-shell-newline
