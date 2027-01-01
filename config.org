@@ -1829,9 +1829,34 @@ The mayor's crew app, on =~/projects=. =SPC l w= opens it and starts the mayor. 
   (evil-define-key* '(normal insert) agent-workspace-compose-mode-map
     (kbd "RET") #'agent-workspace-compose-send))
 
+(defun my/agent-workspace-refresh-keys (window)
+  "Refresh evil's keys in WINDOW's buffer when WINDOW is selected."
+  (when (and (eq window (selected-window)) (bound-and-true-p evil-local-mode))
+    (evil-normalize-keymaps)))
+
+(defun my/agent-workspace-view-h ()
+  ;; A bar made in the background can come up without the app's keys.
+  (add-hook 'window-selection-change-functions #'my/agent-workspace-refresh-keys nil t))
+
+(defun my/agent-workspace-view-modes (&optional key)
+  "The modes of the app's views, only those that bind KEY if given."
+  (let (modes)
+    (dolist (variable agent-workspace-keymaps modes)
+      (unless (or (eq variable 'agent-workspace-side-mode-map) ; a minor mode, refreshes itself
+                  (and key (not (commandp (lookup-key (symbol-value variable) key)))))
+        (push (intern (string-remove-suffix "-map" (symbol-name variable))) modes)))))
+
 (with-eval-after-load 'evil
   (with-eval-after-load 'agent-workspace-keys
-    (my/agent-workspace-evil-keys)))
+    (my/agent-workspace-evil-keys)
+    (dolist (mode (my/agent-workspace-view-modes))
+      (add-hook (intern (format "%s-hook" mode)) #'my/agent-workspace-view-h))))
+
+;; evil-snipe's s would hide the app's.
+(with-eval-after-load 'evil-snipe
+  (with-eval-after-load 'agent-workspace-keys
+    (dolist (mode (my/agent-workspace-view-modes "s"))
+      (add-to-list 'evil-snipe-disabled-modes mode))))
 
 (with-eval-after-load 'agent-shell
   (with-eval-after-load 'agent-workspace
